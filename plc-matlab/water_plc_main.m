@@ -1,10 +1,11 @@
-function water_plc_main(host, port, maxScans)
+function water_plc_main(host, port, maxScans, retainFile)
 % WATER_PLC_MAIN - Soft-PLC runtime for the water network (pump station,
 %   chlorine dosing, DMA and isolation valves).
 %
 %   water_plc_main                          % connect to gateway at 127.0.0.1:5021
 %   water_plc_main("127.0.0.1", 5021)
 %   water_plc_main("127.0.0.1", 5021, 600)  % stop after 600 scans (test)
+%   water_plc_main("127.0.0.1", 5022, inf, "C:/tmp/net.json")  % own retentive memory (test PLC)
 %
 % Runs a fixed 100 ms scan cycle. Each scan:
 %   read inputs -> run PLC programs -> write outputs -> update simulated plant
@@ -25,12 +26,18 @@ function water_plc_main(host, port, maxScans)
 %   PumpStationController - duty/assist pumps on tank level, interlocks
 %   NetworkController     - DMA/isolation valves, burst/pressure/night-flow
 %                           supervision, SPECTRAL write path (Mode 4 / Mode 5)
-% Simulated plant: WaterNetworkPlant (reservoir, pumps, tank, 3 DMAs, segment S-17,
-%                  chlorine transport, analyzers)
+% Simulated plant: WaterNetworkPlant (reservoir, pumps, tank, the DMAs, segments and
+%                  valves of the loaded network topology, chlorine transport, analyzers)
+%
+% Network topology: the HMI loads it with {"cmd":"loadNetwork","topology":{...}}
+% (schema water-network/1, see water_default_topology). Accepted only while the
+% pump station is OFF and no pump runs; the PLC keeps it in network.retain.json
+% (its retentive memory) and starts with it after a restart.
 arguments
     host string = "127.0.0.1"
     port double = 5021
     maxScans double = inf
+    retainFile string = fullfile(fileparts(mfilename("fullpath")), "network.retain.json")
 end
 
 scanTime  = 0.1;       % real scan time [s]
@@ -38,7 +45,18 @@ timeScale = 60;        % process seconds simulated per real second (1 day = 24 m
 maxSubStep = 1.0;      % max process seconds per logic execution (keeps timers exact)
 startHour = 6;         % simulated clock starts at 06:00
 plc   = WaterPlc();
-plant = WaterNetworkPlant();
+topo = water_topology_parse(water_default_topology());
+if isfile(retainFile)
+    try
+        topo = water_topology_parse(fileread(retainFile));
+        fprintf("[PLC] Network topology from retentive memory: %s (v%d, %d DMAs, %d valves)\n", ...
+            topo.Name, topo.Version, numel(topo.DmaId), numel(topo.ValveId));
+    catch ME
+        fprintf("[PLC] Retained topology not usable (%s): default network\n", ME.message);
+    end
+end
+plc.configureNetwork(topo);
+plant = WaterNetworkPlant(topo);
 clockOffset = 0;
 processTime = 0;
 scanNo = 0;
@@ -119,6 +137,30 @@ fprintf("[PLC] Stopped after %d scans\n", scanNo);
         hour = mod(startHour * 3600 + processTime + clockOffset, 86400) / 3600;
     end
 
+    function [ok, reason] = loadNetwork(c)
+        ok = false; reason = "";
+        if plc.Station.Mode ~= "OFF" || any(plant.PumpRunning)
+            reason = "switch the pump station OFF first"; return
+        end
+        if ~isfield(c, "topology"), reason = "no topology"; return; end
+        try
+            T = water_topology_parse(c.topology);
+        catch ME
+            reason = string(ME.message); return
+        end
+        plc.configureNetwork(T);
+        plant.configure(T);
+        topo = T;
+        try
+            fid = fopen(retainFile, "w"); fwrite(fid, jsonencode(water_topology_echo(T), PrettyPrint=true)); fclose(fid);
+        catch ME
+            fprintf("[PLC] Could not retain the topology: %s\n", ME.message);
+        end
+        fprintf("[PLC] Network topology loaded: %s (v%d, %d DMAs, %d valves, %d segments, %s)\n", ...
+            T.Name, T.Version, numel(T.DmaId), numel(T.ValveId), numel(T.SegId), T.Hash);
+        ok = true;
+    end
+
     function dropConnection(ME)
         fprintf("[PLC] Gateway connection lost (%s). Retrying...\n", ME.message);
         client = [];
@@ -144,9 +186,12 @@ fprintf("[PLC] Stopped after %d scans\n", scanNo);
                     plant.PumpFaultInjected(c.pump) = logical(c.value);
                 else, ok = false; end
             case "closeDischarge",  plant.DischargeClosed = logical(c.value);
-            case "injectLeak"                              % "none" | "leak" | "burst"
+            case "injectLeak"                              % "none" | "leak" | "burst", optional "at"
                 v = lower(string(c.value));
-                if ismember(v, ["none" "leak" "burst"]), plant.LeakMode = v; else, ok = false; end
+                at = ""; if isfield(c, "at"), at = string(c.at); end
+                if ismember(v, ["none" "leak" "burst"]) && (at == "" || ismember(at, [plant.SegId plant.DmaId]))
+                    plant.LeakMode = v; plant.LeakAt = at;
+                else, ok = false; end
             case "injectContamination", plant.Contamination = logical(c.value);
             case "injectIntakeFault"
                 if isfield(c, "pump") && any(c.pump == [1 2])
@@ -160,13 +205,15 @@ fprintf("[PLC] Stopped after %d scans\n", scanNo);
                 k = find(plc.Network.ValveId == string(c.valve), 1);
                 if ~isempty(k), plant.ValveStuck(k) = logical(c.value); else, ok = false; end
             case "injectPressureSensorFault"
-                if isfield(c, "dma") && any(c.dma == 1:3)
+                if isfield(c, "dma") && any(c.dma == 1:numel(plant.DmaId))
                     plant.PressureSensorFault(c.dma) = logical(c.value);
                 else, ok = false; end
-            case "injectAnalyzerFault"                     % 1 = plant, 2..4 = DMA1..3
-                if isfield(c, "index") && any(c.index == 1:4)
+            case "injectAnalyzerFault"                     % 1 = plant, 2.. = DMAs in order
+                if isfield(c, "index") && any(c.index == 1:numel(plant.DmaId) + 1)
                     plant.AnalyzerFault(c.index) = logical(c.value);
                 else, ok = false; end
+            case "loadNetwork"
+                [ok, reason] = loadNetwork(c);
             case "setTimeScale"
                 if isnumeric(c.value) && c.value >= 1 && c.value <= 600
                     timeScale = c.value;
@@ -189,6 +236,11 @@ fprintf("[PLC] Stopped after %d scans\n", scanNo);
         else
             fprintf("[PLC] %s command REJECTED (%s): %s\n", src, reason, line);
         end
+    end
+
+    function id = leakAtId()
+        [d, sg] = plant.leakSite();
+        if sg > 0, id = plant.SegId(sg); else, id = plant.DmaId(d); end
     end
 
     function s = snapshot()
@@ -264,7 +316,8 @@ fprintf("[PLC] Stopped after %d scans\n", scanNo);
                 'revertCount', N.RevertCount, 'lastReject', N.LastReject, ...
                 'dmaFlowM3h', plant.DmaFlow, 'dmaPressureBar', plant.DmaPressM / 10.2, ...
                 'baselineM3h', N.Baseline, 'mnfM3h', N.MnfLast, 'mnfLimitM3h', N.MnfLimit, ...
-                'supplied', plant.Supplied, 'segmentS17Supplied', plant.SegmentSupplied, ...
+                'supplied', plant.Supplied, 'segmentSupplied', {num2cell(plant.SegmentSupplied)}, ...
+                'dmaIds', {cellstr(plant.DmaId)}, 'topology', water_topology_echo(topo), ...
                 'alarms', struct('lowPressure', N.AlarmLowPressure, 'burst', N.AlarmBurst, ...
                     'nightFlow', N.AlarmNightFlow, 'pressureSensor', N.AlarmPressureSensor, ...
                     'linkLost', N.AlarmLinkLost)), ...
@@ -290,7 +343,7 @@ fprintf("[PLC] Stopped after %d scans\n", scanNo);
                 'spilledM3', plant.SpilledM3, 'leakFlowM3h', plant.LeakFlow), ...
             'sim', struct('eStop', plant.EStop, 'powerFail', plant.PowerFail, ...
                 'pumpFault', plant.PumpFaultInjected, 'dischargeClosed', plant.DischargeClosed, ...
-                'leak', plant.LeakMode, 'contamination', plant.Contamination, ...
+                'leak', plant.LeakMode, 'leakAt', leakAtId(), 'contamination', plant.Contamination, ...
                 'valveStuck', plant.ValveStuck, 'pressureSensorFault', plant.PressureSensorFault, ...
                 'analyzerFault', plant.AnalyzerFault, 'intakeFault', plant.IntakeFaultInjected, ...
                 'coagPumpFault', plant.CoagPumpFault, 'blowerFault', plant.BlowerFault, ...

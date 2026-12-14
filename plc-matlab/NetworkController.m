@@ -4,11 +4,12 @@ classdef NetworkController < handle
     % Executed once per scan cycle (like a PLC main task):
     %   1. read inputs   2. evaluate logic   3. write outputs
     %
-    % Field I/O
-    %   Inputs : valve limit switches (open / closed) for 6 motorised valves,
-    %            DMA inlet flow FT-DMA1..3 [m3/h], critical-node pressure
-    %            PT-DMA1..3 [bar], hour of day, age of the last SPECTRAL heartbeat [s]
-    %   Outputs: valve open commands V-DMA1, V-DMA2, V-DMA3, V-ISO-17, V-ISO-18, V-BYP-23
+    % Field I/O (sizes follow the loaded network topology, see configure)
+    %   Inputs : valve limit switches (open / closed) per motorised valve,
+    %            DMA inlet flow FT-DMA<n> [m3/h], critical-node pressure
+    %            PT-DMA<n> [bar], hour of day, age of the last SPECTRAL heartbeat [s]
+    %   Outputs: valve open commands, one per valve
+    %   Default network: V-DMA1, V-DMA2, V-DMA3, V-ISO-17, V-ISO-18, V-BYP-23
     %
     % Write path (the PLC is the final enforcer of the autonomy the utility grants)
     %   Authority per valve: "LOCAL" (HMI only) or "REMOTE" (SPECTRAL may write).
@@ -38,6 +39,8 @@ classdef NetworkController < handle
         ValveId string = ["V-DMA1" "V-DMA2" "V-DMA3" "V-ISO-17" "V-ISO-18" "V-BYP-23"]
         NormalOpen logical = [true true true true true false]
         NumDma double = 3
+        DmaId string = ["DMA1" "DMA2" "DMA3"]
+        DmaInlet double = [1 2 3]       % inlet valve of each DMA (burst auto-isolation)
 
         % ---- Configuration / setpoints -------------------------------------
         Authority string                % per valve: "LOCAL" | "REMOTE"
@@ -108,6 +111,28 @@ classdef NetworkController < handle
 
     methods
         function obj = NetworkController()
+            obj.reset();
+        end
+
+        function configure(obj, T)
+            % CONFIGURE - load a parsed network topology (water_topology_parse). The
+            % program starts again: commands at their normal state, authority LOCAL,
+            % no Mode 5 envelope, alarms and baselines cleared.
+            m = numel(T.DmaId);
+            obj.ValveId = T.ValveId; obj.NormalOpen = T.NormalOpen;
+            obj.NumDma = m; obj.DmaId = T.DmaId; obj.DmaInlet = T.DmaInlet;
+            obj.MnfLimit = T.MnfLimit;
+            obj.BurstAutoIsolate = false(1, m);
+            obj.Baseline = NaN(1, m); obj.MnfAcc = zeros(1, m); obj.MnfS = 0; obj.InMnf = false;
+            obj.AlarmLowPressure = false(1, m); obj.AlarmBurst = false(1, m);
+            obj.AlarmNightFlow = false(1, m); obj.AlarmPressureSensor = false(1, m);
+            obj.MnfLast = NaN(1, m); obj.DmaFlow = zeros(1, m); obj.DmaPressBar = zeros(1, m);
+            obj.DiagLowCond = false(1, m); obj.DiagBurstCond = false(1, m);
+            obj.ClosedLoopActive = 0; obj.LastReject = ""; obj.PendingMove = false;
+            obj.reset();
+        end
+
+        function reset(obj)
             n = numel(obj.ValveId);
             obj.Authority = repmat("LOCAL", 1, n);
             obj.AllowClosedLoop = false(1, n);
@@ -177,9 +202,10 @@ classdef NetworkController < handle
                 if obj.BurstTimer(i).update(obj.DiagBurstCond(i), dt)
                     obj.AlarmBurst(i) = true;
                 end
-                if obj.AlarmBurst(i) && obj.BurstAutoIsolate(i) && obj.Cmd(i)
-                    obj.Cmd(i) = false; obj.CmdSource(i) = "LOCAL-PROTECT";   % local autonomy, off by default
-                    obj.RevertPending(i) = false;
+                k = obj.DmaInlet(i);
+                if obj.AlarmBurst(i) && obj.BurstAutoIsolate(i) && obj.Cmd(k)
+                    obj.Cmd(k) = false; obj.CmdSource(k) = "LOCAL-PROTECT";   % local autonomy, off by default
+                    obj.RevertPending(k) = false;
                 end
             end
             % minimum night flow (average over the window, evaluated at its end)

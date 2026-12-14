@@ -154,6 +154,12 @@ engineering time only.
 
 ## Not done yet
 
+- **Configurable network (phase 2).** The MATLAB soft-PLC runs any topology loaded from the HMI
+  (2 to 8 DMAs). This model and its ST still have the default three-DMA layout. Phase 2 sizes them
+  for a fixed maximum (8 DMAs, 24 valves) with enable flags, so loading a topology sets parameters
+  instead of changing code. The equivalence tests are then rerun on several topologies.
+  The default network was rechecked after the change: 50 400 + 43 200 scans, all outputs identical.
+
 - **An OpenPLC / Modbus wrapper program around `PLC_Main`**, like `openplc/irrigation_main.st` in the irrigation
   project: a register map, comms watchdog and reset handshake for the 5021 JSON link's
   field-side equivalent.

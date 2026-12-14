@@ -7,12 +7,17 @@ classdef WaterNetworkPlant < handle
     %   treatment outputs; otherwise R1 is fed at a fixed ProdM3h).
     %   Clear-water reservoir R1 -> pump station (PU-1, PU-2, parallel) -> rising
     %   main -> elevated tank T1 -> trunk main -> three district metered areas.
-    %   DMA3 contains segment S-17 between isolation valves V-ISO-17 and V-ISO-18,
-    %   and can also be fed from DMA2 through the normally closed cross-connection
-    %   V-BYP-23. Chlorine is dosed at the pump station outlet.
+    %   The distribution network comes from a topology (water_topology_parse):
+    %   DMAs fed from the trunk main through their inlet valves, boundary valves
+    %   between DMAs (a DMA with a closed inlet is re-supplied through an open
+    %   boundary valve from a DMA fed directly), and pipe segments inside a DMA
+    %   that isolation valves can cut off. The default (water_default_topology) is
+    %   DMA1..3 with segment S-17 in DMA3 between V-ISO-17 and V-ISO-18 and the
+    %   normally closed cross-connection V-BYP-23. Chlorine is dosed at the pump
+    %   station outlet. Simplification: a DMA flow meter shows all water the DMA
+    %   uses, also water it receives through a boundary valve.
     %
-    %   Valve order (all arrays): 1 V-DMA1, 2 V-DMA2, 3 V-DMA3, 4 V-ISO-17,
-    %                             5 V-ISO-18, 6 V-BYP-23
+    %   Valve and DMA order (all arrays): the order of the topology lists.
     %   Heads in m above the reservoir datum, flows in m3/h, pressures to the
     %   PLC in bar (4-20 mA = 0..10 bar), chlorine mg/L, turbidity NTU.
     properties
@@ -52,7 +57,6 @@ classdef WaterNetworkPlant < handle
         BaseDemand double = [50 40 60]  % at pattern factor 1 [m3/h]
         PReq       double = 10          % pressure for full demand [m]
         BgLeakC    double = [0.3 0.25 0.35]   % background leakage [m3/h per sqrt(m)]
-        SegShare   double = 0.15        % share of DMA3 demand inside segment S-17
         LeakC      double = 1.6         % injected leak, ~8 m3/h at 25 m
         BurstC     double = 15          % injected burst, ~70 m3/h
         ValveTravelS double = 30        % full stroke time [s]
@@ -65,12 +69,25 @@ classdef WaterNetworkPlant < handle
         TauAnalyzer double = 60         % analyzer response [s]
         IntrusionM double = 12          % below this pressure a leak lets water in [m]
 
+        % ---- topology (configure) -------------------------------------------
+        Topology struct = struct()
+        DmaId string = ["DMA1" "DMA2" "DMA3"]
+        ValveId string = ["V-DMA1" "V-DMA2" "V-DMA3" "V-ISO-17" "V-ISO-18" "V-BYP-23"]
+        ValveKind string = ["inlet" "inlet" "inlet" "isolation" "isolation" "boundary"]
+        ValveFrom double = [0 0 0 3 3 2]
+        ValveTo double = [1 2 3 1 1 3]
+        SegId string = "S-17"
+        SegDma double = 3
+        SegShare double = 0.15
+        SegValves cell = {[4 5]}
+
         % ---- operator / test inputs (simulation panel) ----------------------
         EStop     logical = false
         PowerFail logical = false
         PumpFaultInjected logical = [false false]
         DischargeClosed logical = false             % closed discharge valve: dead-head
-        LeakMode string = "none"                    % "none" | "leak" | "burst" (segment S-17)
+        LeakMode string = "none"                    % "none" | "leak" | "burst"
+        LeakAt string = ""                          % segment or DMA id ("" = first segment)
         Contamination logical = false               % raw-water event: chlorine demand + turbidity
         ValveStuck logical = false(1, 6)
         PressureSensorFault logical = false(1, 3)   % PT-DMA wire break
@@ -89,7 +106,7 @@ classdef WaterNetworkPlant < handle
         DmaFlow    double = [17 13 20]  % FT-DMA [m3/h]
         DmaPressM  double = [0 0 0]
         Supplied   logical = [true true true]
-        SegmentSupplied logical = true
+        SegmentSupplied logical = true  % per segment: fed through an isolation valve
         Demand     double = [0 0 0]     % delivered consumer demand [m3/h]
         LeakFlow   double = 0           % injected leak/burst flow [m3/h]
         PatternF   double = 1
@@ -125,13 +142,51 @@ classdef WaterNetworkPlant < handle
     end
 
     methods
+        function obj = WaterNetworkPlant(T)
+            if nargin < 1, T = water_topology_parse(water_default_topology()); end
+            obj.configure(T);
+        end
+
+        function configure(obj, T)
+            % CONFIGURE - load a parsed topology. Tank, reservoir and works keep their state;
+            % the distribution network starts again from its normal valve positions.
+            m = numel(T.DmaId); nv = numel(T.ValveId);
+            obj.Topology = T;
+            obj.DmaId = T.DmaId; obj.ValveId = T.ValveId; obj.ValveKind = T.ValveKind;
+            obj.ValveFrom = T.ValveFrom; obj.ValveTo = T.ValveTo;
+            obj.SegId = T.SegId; obj.SegDma = T.SegDma; obj.SegShare = T.SegShare; obj.SegValves = T.SegValves;
+            obj.Zdma = T.Zdma; obj.BaseDemand = T.BaseDemand; obj.BgLeakC = T.BgLeakC; obj.TravelH = T.TravelH;
+            obj.rDma = repmat(0.0004, 1, m);
+            obj.ValvePos = 100 * double(T.NormalOpen);
+            obj.ValveStuck = false(1, nv);
+            obj.PressureSensorFault = false(1, m);
+            obj.AnalyzerFault = false(1, m + 1);
+            obj.DmaFlow = 0.35 * T.BaseDemand; obj.DmaPressM = zeros(1, m);
+            obj.Supplied = true(1, m); obj.Demand = zeros(1, m);
+            obj.SegmentSupplied = true(1, numel(T.SegId));
+            obj.ClDma = obj.ClTank * exp(-obj.Kw * T.TravelH);
+            obj.TurbDma = repmat(obj.TurbTank, 1, m); obj.PhDma = repmat(7.4, 1, m);
+            obj.LeakMode = "none"; obj.LeakAt = ""; obj.LeakFlow = 0;
+        end
+
+        function [d, s] = leakSite(obj)
+            % DMA index and segment index (0 = in the DMA itself) of the injected leak
+            at = obj.LeakAt;
+            if at == "", if ~isempty(obj.SegId), at = obj.SegId(1); else, at = obj.DmaId(end); end, end
+            s = find(obj.SegId == at, 1);
+            if ~isempty(s), d = obj.SegDma(s); return; end
+            s = 0; d = find(obj.DmaId == at, 1);
+            if isempty(d), d = numel(obj.DmaId); end
+        end
+
         function in = readInputs(obj)
             % sensor values as the PLC sees them (noise, ranges, faults)
-            p = obj.DmaPressM / 10.2 + 0.01 * randn(1, 3);
+            m = numel(obj.DmaId);
+            p = obj.DmaPressM / 10.2 + 0.01 * randn(1, m);
             p(obj.PressureSensorFault) = -2.5;                  % 0 mA wire break
-            q = max(0, obj.DmaFlow + 0.3 * randn(1, 3));
-            cl = max(0, obj.ClDma + 0.005 * randn(1, 3));
-            cl(obj.AnalyzerFault(2:4)) = -1;
+            q = max(0, obj.DmaFlow + 0.3 * randn(1, m));
+            cl = max(0, obj.ClDma + 0.005 * randn(1, m));
+            cl(obj.AnalyzerFault(2:end)) = -1;
             clp = max(0, obj.ClPlantMeas + 0.005 * randn);
             if obj.AnalyzerFault(1), clp = -1; end
             in = struct( ...
@@ -144,8 +199,8 @@ classdef WaterNetworkPlant < handle
                 'ValveOpenLS', obj.ValvePos >= 98, 'ValveClosedLS', obj.ValvePos <= 2, ...
                 'DmaFlow', q, 'DmaPressBar', p, ...
                 'ClPlant', clp, 'TurbPlant', obj.TurbPlant + 0.01 * randn, ...
-                'ClDma', cl, 'TurbDma', obj.TurbDma + 0.01 * randn(1, 3), ...
-                'PhDma', obj.PhDma + 0.01 * randn(1, 3), ...
+                'ClDma', cl, 'TurbDma', obj.TurbDma + 0.01 * randn(1, m), ...
+                'PhDma', obj.PhDma + 0.01 * randn(1, m), ...
                 'IntakeRunning', obj.IntakeRunning, ...
                 'RawFlow', max(0, obj.RawFlow + 0.5 * randn) * (obj.RawFlow > 1), ...
                 'RawTurb', obj.RawTurb * (1 + 0.01 * randn) - (obj.RawTurb + 1) * obj.RawAnalyzerFault, ...
@@ -158,7 +213,7 @@ classdef WaterNetworkPlant < handle
         end
 
         function step(obj, out, dt, hour)
-            % out: struct Pump(1x2), ValveOpen(1x6), DoseMgL ; dt [s] ; hour 0..24
+            % out: struct Pump(1x2), ValveOpen(1 x valves), DoseMgL ; dt [s] ; hour 0..24
             % ---- valve actuators ---------------------------------------------
             rate = 100 / obj.ValveTravelS * dt;
             tgt = 100 * double(out.ValveOpen);
@@ -184,35 +239,48 @@ classdef WaterNetworkPlant < handle
 
             % ---- distribution network (fixed point, pressure-driven demand) -----
             obj.PatternF = WaterNetworkPlant.pattern(hour);
-            segOpen = a(4) > 0.02 || a(5) > 0.02;                  % S-17 is fed from either end
+            m = numel(obj.DmaId); ns = numel(obj.SegId);
+            segOpen = true(1, ns);                                 % fed from either end
+            for s = 1:ns, segOpen(s) = any(a(obj.SegValves{s}) > 0.02); end
             obj.SegmentSupplied = segOpen;
-            cond = [WaterNetworkPlant.g(obj.rDma(1), a(1)), WaterNetworkPlant.g(obj.rDma(2), a(2)), ...
-                    WaterNetworkPlant.g(obj.rDma(3), a(3)) + WaterNetworkPlant.g(obj.rByp, a(6))];
+            direct = zeros(1, m);                                  % conductance from the trunk main
+            for k = find(obj.ValveKind == "inlet")
+                i = obj.ValveTo(k);
+                direct(i) = direct(i) + WaterNetworkPlant.g(obj.rDma(i), a(k));
+            end
+            cond = direct;                                         % + boundary valves: "from" feeds "to"
+            for k = find(obj.ValveKind == "boundary")              % (one way; a real two-way solve is
+                i = obj.ValveFrom(k); j = obj.ValveTo(k);          %  the hydraulic sidecar's job)
+                if direct(i) > 0, cond(j) = cond(j) + WaterNetworkPlant.g(obj.rByp, a(k)); end
+            end
             supplied = cond > 0;
-            rEff = zeros(1, 3); rEff(supplied) = 1 ./ cond(supplied).^2;
+            rEff = zeros(1, m); rEff(supplied) = 1 ./ cond(supplied).^2;
             switch obj.LeakMode
                 case "leak",  cl = obj.LeakC;
                 case "burst", cl = obj.BurstC;
                 otherwise,    cl = 0;
             end
-            Q = obj.DmaFlow; P = zeros(1, 3); dem = zeros(1, 3); leak = 0;
+            [ld, ls] = obj.leakSite();
+            leakOn = cl > 0 && (ls == 0 || segOpen(ls));
+            cut = zeros(1, m);                                     % demand share of isolated segments
+            for s = find(~segOpen), cut(obj.SegDma(s)) = cut(obj.SegDma(s)) + obj.SegShare(s); end
+            Q = obj.DmaFlow; P = zeros(1, m); dem = zeros(1, m); leak = 0;
             for it = 1:6
                 Htr = Ht - obj.rTrunk * sum(Q)^2;
-                Qn = zeros(1, 3);
-                for i = 1:3
+                Qn = zeros(1, m);
+                for i = 1:m
                     if ~supplied(i) || obj.TankLevel <= 0, continue; end
                     P(i) = max(Htr - obj.Zdma(i) - rEff(i) * Q(i)^2, 0);
-                    dem(i) = obj.BaseDemand(i) * obj.PatternF * min(1, sqrt(P(i) / obj.PReq));
-                    if i == 3 && ~segOpen, dem(i) = dem(i) * (1 - obj.SegShare); end
+                    dem(i) = obj.BaseDemand(i) * obj.PatternF * min(1, sqrt(P(i) / obj.PReq)) * (1 - cut(i));
                     Qn(i) = dem(i) + obj.BgLeakC(i) * sqrt(P(i));
-                    if i == 3 && segOpen
+                    if i == ld && leakOn
                         leak = cl * sqrt(P(i)); Qn(i) = Qn(i) + leak;
                     end
                 end
                 Q = 0.5 * Q + 0.5 * Qn;
             end
             P(~supplied) = 0; Q(~supplied) = 0;
-            if ~(supplied(3) && segOpen), leak = 0; end
+            if ~(supplied(ld) && leakOn), leak = 0; end
             obj.DmaFlow = Q; obj.DmaPressM = P; obj.Supplied = supplied;
             obj.Demand = dem; obj.LeakFlow = leak;
             full = obj.BaseDemand * obj.PatternF;
@@ -245,15 +313,15 @@ classdef WaterNetworkPlant < handle
             mix = min(1, Qp / 3600 * dt / V);
             obj.ClTank = obj.ClTank + (obj.ClPump - obj.ClTank) * mix - obj.Kb / 3600 * obj.ClTank * dt;
             obj.TurbTank = obj.TurbTank + (obj.TurbPlant - obj.TurbTank) * mix;
-            obj.Intrusion = leak > 0 && P(3) < obj.IntrusionM;
+            obj.Intrusion = leak > 0 && P(ld) < obj.IntrusionM;
             aq = min(1, dt / obj.TauQ);
-            for i = 1:3
+            for i = 1:m
                 if ~supplied(i)                                    % stagnant: decay only
                     obj.ClDma(i) = obj.ClDma(i) * (1 - obj.Kw / 3600 * dt); continue;
                 end
                 clT = obj.ClTank * exp(-obj.Kw * obj.TravelH(i));
                 tuT = obj.TurbTank; phT = 7.4 - 0.4 * max(obj.TurbTank - 0.2, 0);
-                if i == 3 && obj.Intrusion
+                if i == ld && obj.Intrusion
                     clT = max(clT - 0.5, 0); tuT = tuT + 2.5; phT = phT - 0.5;
                 end
                 obj.ClDma(i) = obj.ClDma(i) + (clT - obj.ClDma(i)) * aq;

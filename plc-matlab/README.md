@@ -30,6 +30,37 @@ engineering time. This is the same rule as the irrigation project.
                                                                      V-ISO-17 ─ segment S-17 ─ V-ISO-18
 ```
 
+This is the **default network**. The distribution part is configurable: see *Network topology* below.
+
+## Network topology (configurable from the HMI)
+
+The DMAs, their valves and the pipe segments come from a topology (schema `water-network/1`,
+default in `water_default_topology.m`). An engineer edits it on the HMI's **Network setup** page
+and loads it into the PLC; nobody edits a file.
+
+| Part | What it is |
+|---|---|
+| DMA | `DMA1` … `DMA9` (2 to 8 per network), name, base demand, critical-node elevation, water age (chlorine decay), background leakage, night-flow limit. Signals `DMA<n>.FT01.Flow`, `.PT01.Pressure`, `.AIT01-03`; alarms `burst<n>`, `lowPressure<n>`, … |
+| Inlet valve | trunk main → DMA, the metered inlet. Every DMA needs at least one. |
+| Boundary valve | DMA → DMA, normally closed. When open, the "from" DMA (fed from the trunk) also feeds the "to" DMA: re-supply after an isolation. One way in this model; a real two-way solve is the hydraulic sidecar's job. |
+| Isolation valve + segment | A segment is part of a DMA (a share of its demand) that its isolation valves cut off. Leaks are injected in a segment or a DMA. Signal `S-<id>.Supplied`. |
+
+- **Who checks it:** `water_topology_parse.m` checks every topology (ids, ranges, references, an inlet per
+  DMA, isolation valves per segment) and turns it into the PLC arrays. The HMI shows the same checks
+  while editing, but the PLC is the final judge.
+- **When it loads:** `{"cmd":"loadNetwork","topology":{…}}` is accepted only while the pump station is OFF
+  and no pump runs. It restarts the network program: normal valve positions, authority LOCAL, no Mode 5
+  envelope, alarms cleared. SPECTRAL cannot send it.
+- **Retentive memory:** the PLC keeps the loaded topology in `network.retain.json` (not in git) and
+  starts with it after a restart. A test PLC can use its own file:
+  `water_plc_main("127.0.0.1", 5022, inf, "C:/tmp/net.json")`.
+- **Fingerprint:** each topology has a fingerprint of its content (`hash`), reported in the status and
+  written into every DAF run manifest, so data and models say which network they come from.
+- **History:** the gateway keeps every loaded version in `data/network/network-v<NNNN>.json`
+  (`GET /api/network/history`, `POST /api/network/apply`), and the page restores any of them.
+- **Fixed in phase 1:** the Simulink model and the generated ST still have the three-DMA layout (see
+  `../plc-simulink/README.md`). The MATLAB soft-PLC runs any topology.
+
 ## Files
 
 | File | What it is |
@@ -38,7 +69,8 @@ engineering time. This is the same rule as the irrigation project.
 | `TreatmentPlantController.m` | Treatment works program: intake duty/assist on the clear-well band (start 75 / stop 92 %, assist 55 / 75 %), duty rotation, failover, stagger, min run/off; **river protection** (raw turbidity > 100 NTU for 120 s stops the intake, < 70 NTU for 300 s resumes it); flow-proven, flow-paced coagulant dose from a jar-test curve (10 + 0.5 × raw NTU, max 60 mg/L, held on analyzer fault); alternating timed clarifier blow-down plus extra blow-down on a thick blanket; filter backwash requests on head loss, filtrate turbidity, run time or operator; a 4-step backwash sequencer (drain, air scour, water wash, rinse), one filter at a time, with permissives (clear well > 35 %, ≥ 2 other filters in service) and blower / wash-pump supervision |
 | `PumpStationController.m` | Pump station program: tank T1 fill band (45 → 90 %), assist pump below 30 % (10 s stagger), duty rotation each cycle, failover on feedback fault, min run 120 s / min off 60 s, interlocks: E-stop, mains failure, reservoir dry run (15/30 %), tank high-high 97 %, dead-head 5.5 bar for 10 s, **quality hold** |
 | `QualityController.m` | Chlorine dosing: flow-paced feed-forward 0.9 mg/L + PI trim on the plant residual (set point 0.8 mg/L, anti-windup); doses only on proven flow; holds on analyzer fault (keeps disinfecting); overdose trip > 2.5 mg/L. Turbidity > 1 NTU for 60 s withdraws **QualityOK** (pumps stop filling the tank). DMA chlorine low/high, turbidity, pH alarms |
-| `NetworkController.m` | 6 motorised valves; DMA supervision; **SPECTRAL write path** (Mode 4 / Mode 5) |
+| `NetworkController.m` | The motorised valves and DMAs of the loaded topology (`configure`); DMA supervision; **SPECTRAL write path** (Mode 4 / Mode 5) |
+| `water_default_topology.m`, `water_topology_parse.m`, `water_topology_echo.m` | Default network; topology checks and conversion to PLC arrays (with the fingerprint); back to JSON for the status and the retained copy |
 | `WaterPlc.m` | PLC main task: Treatment → Quality → PumpStation → Network every scan; routes commands; refuses everything from SPECTRAL except `remoteValve`, `confirmRemote`, `rollbackRemote` |
 | `WaterNetworkPlant.m` | Simulated system: river (diurnal turbidity, raw-water event 150 NTU), intake, coagulation efficiency, clarifier sludge balance, filter head loss and breakthrough, backwash water from the clear well, pump curves (H0 60 m) against the tank head, pressure-driven demand with a diurnal pattern, background leakage, valve stroke 30 s, leak 8 m³/h and burst 70 m³/h in S-17, chlorine transport and decay, intrusion at low pressure, analyzer lag, fault injection |
 | `water_plc_main.m` | Runtime: 100 ms scan, timeScale 60 (1 day = 24 min), ≤1 s sub-steps, TCP client to `127.0.0.1:5021`, retries every 2 s, status snapshot every scan, `ack` per command |
@@ -46,7 +78,7 @@ engineering time. This is the same rule as the irrigation project.
 | `water_alarm_list.m` | Active alarm names (logs, events, HMI) |
 | `simulate_water_day.m` | Offline closed-loop run (no gateway), any hours, with scheduled events; `'Plot', true` |
 | `run_water_demo.m`, `water_plc_stop.m` | One-command start (`"live"` or `"offline"`); graceful stop |
-| `test_treatment.m`, `test_pump_station.m`, `test_quality.m`, `test_network.m`, `test_scenarios.m` | 60 tests, all passing |
+| `test_treatment.m`, `test_pump_station.m`, `test_quality.m`, `test_network.m`, `test_scenarios.m`, `test_topology.m` | 63 tests, all passing. `test_topology` covers the checks, the round trip and a five-DMA network (burst in a new segment, isolation, re-supply through a boundary valve) |
 | `WaterNetwork.st` | IEC 61131-3 port (treatment program not yet ported): `FB_PumpStation`, `FB_Quality`, `FB_Network` (with the SPECTRAL mailbox), `PLC_Main` |
 
 ## Run
@@ -210,6 +242,9 @@ Checked live on 14 Dec 2026 (PLC, gateway and HMI together):
   and Reset alarms returned F2 to service.
 
 ## Not done yet
+
+- **Phase 2 of the configurable network:** the Simulink model and the generated ST with fixed maximum
+  sizes (8 DMAs, 24 valves, enable flags), then the equivalence tests on several topologies.
 
 - An OpenPLC Modbus wrapper around the generated `PLC_Main`. (The Simulink model, both equivalence
   tests and the PLC Coder ST for all four programs are done: see `../plc-simulink/README.md`.)

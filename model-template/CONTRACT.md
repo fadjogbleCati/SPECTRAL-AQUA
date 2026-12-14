@@ -75,7 +75,7 @@ Every output is finite for every valid window [checked on random and, with `--la
 | `spectral.advisory` | Always `true`. A model only advises. Any valve or pump action goes through SPECTRAL's Mode 4 / Mode 5 path, where the PLC checks it again. |
 | `spectral.spec` | The full model spec as JSON: features, window, outputs, owner, citation, intended use, limitations |
 | `spectral.daf_schema` | DAF schema the model was trained on, for example `daf-water/1` |
-| `spectral.training` | JSON: runs, rows, date range, split, metrics, library versions, created (UTC) |
+| `spectral.training` | JSON: runs, rows, date range, split, metrics, library versions, created (UTC), and the `networkHash` of the network topology the runs come from (in each run manifest). A model trained on one network is validated again before it runs on another. |
 
 `spectral_sdk.finalize()` writes all of these from the spec. Nobody types them by hand.
 

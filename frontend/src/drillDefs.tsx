@@ -2,6 +2,7 @@ import type { ReactNode } from 'react'
 import type { PlcStatus, Timer } from './plc'
 import type { SrcRef } from './source'
 import type { Pin, Trace } from './Drill'
+import { LIMITS, type Topology, type ValveDef } from './topology'
 import {
   B, CmpView, GateView, HystView, SeqView, SetResetView, SrView, Table, TonView, fmtNum, type Term,
 } from './DrillViews'
@@ -531,7 +532,7 @@ const dmaQualDefs = (i: number): Record<string, Def> => {
   const n = i + 1
   return {
     [`q.dma${n}`]: {
-      title: `DMA${n} quality alarms`, type: 'CMP ×4 + TON ×4 — delayed, self-clearing',
+      get title() { return `${dmaName(i)} quality alarms` }, type: 'CMP ×4 + TON ×4 — delayed, self-clearing',
       what: 'Chlorine low / high, turbidity high and pH out of range at the DMA analyzer, each confirmed for DmaAlarmDelay and cleared by its own hysteresis. Warnings for the operator and for SPECTRAL’s water-quality agent.',
       pins: s => [{ name: 'chlorine', dir: 'in', v: Q(s).clDmaMgL[i], unit: 'mg/L' }, { name: 'turbidity', dir: 'in', v: Q(s).turbDmaNtu[i], unit: 'NTU' },
         { name: 'pH', dir: 'in', v: Q(s).phDma[i] }, { name: 'Cl LOW', dir: 'out', v: Q(s).alarms.chlorineLow[i] }, { name: 'Cl HIGH', dir: 'out', v: Q(s).alarms.chlorineHigh[i] },
@@ -548,7 +549,7 @@ const dmaQualDefs = (i: number): Record<string, Def> => {
 }
 
 const qualityDefs: Record<string, Def> = {
-  ...dmaQualDefs(0), ...dmaQualDefs(1), ...dmaQualDefs(2),
+  ...Object.assign({}, ...Array.from({ length: LIMITS.maxDmas }, (_, i) => dmaQualDefs(i))),
   'q.flow': {
     title: 'Pump station flow FT-PS', type: 'AI — flow meter',
     what: 'Water leaving the pump station: the dose is flow-paced and only allowed while flow is proven.',
@@ -642,20 +643,36 @@ const qualityDefs: Record<string, Def> = {
 
 /* ============================ NETWORK + SPECTRAL ========================== */
 
+/* The network part follows the topology loaded on the PLC (setDrillNetwork, called by the logic
+   view): drill ids stay positional (n.q1 = first DMA, n.v4 = fourth valve), titles use the real ids. */
+const DEFAULT_VALVES: ValveDef[] = [
+  { id: 'V-DMA1', kind: 'inlet', from: 'TRUNK', to: 'DMA1', normalOpen: true }, { id: 'V-DMA2', kind: 'inlet', from: 'TRUNK', to: 'DMA2', normalOpen: true },
+  { id: 'V-DMA3', kind: 'inlet', from: 'TRUNK', to: 'DMA3', normalOpen: true }, { id: 'V-ISO-17', kind: 'isolation', from: 'DMA3', to: 'S-17', normalOpen: true },
+  { id: 'V-ISO-18', kind: 'isolation', from: 'DMA3', to: 'S-17', normalOpen: true }, { id: 'V-BYP-23', kind: 'boundary', from: 'DMA2', to: 'DMA3', normalOpen: false }]
+let NET: { dmas: string[]; valves: ValveDef[] } = { dmas: ['DMA1', 'DMA2', 'DMA3'], valves: DEFAULT_VALVES }
+export function setDrillNetwork(t?: Topology) { if (t) NET = { dmas: t.dmas.map(d => d.id), valves: t.valves } }
+const dmaName = (i: number) => NET.dmas[i] ?? `DMA #${i + 1}`
+/** Valve the SPECTRAL write-path demo uses: the first segment isolation valve (V-ISO-17 by default). */
+export const demoValve = () => Math.max(0, NET.valves.findIndex(v => v.kind === 'isolation'))
+const valveRole = (v?: ValveDef) => !v ? 'Motorised valve'
+  : v.kind === 'inlet' ? `Inlet valve of ${v.to} (from the trunk main)`
+  : v.kind === 'boundary' ? `Boundary valve ${v.from} → ${v.to}, normally ${v.normalOpen ? 'open' : 'closed'} (re-supply of ${v.to})`
+  : `Isolation valve of segment ${v.to} in ${v.from}`
+
 const dmaDefs = (i: number): Record<string, Def> => {
   const n = i + 1
   const base = (s: S) => N(s).baselineM3h[i]
   const thr = (s: S) => (base(s) == null ? NaN : 1.3 * (base(s) as number) + 20)
   return {
     [`n.q${n}`]: {
-      title: `DMA${n} inlet flow FT-DMA${n}`, type: 'AI — flow meter',
+      get title() { return `${dmaName(i)} inlet flow FT-${dmaName(i)}` }, type: 'AI — flow meter',
       what: 'District inlet flow. Compared with its own moving baseline (burst) and averaged over the night window (minimum night flow = leakage).',
       pins: s => [{ name: 'flow', dir: 'out', v: N(s).dmaFlowM3h[i], unit: 'm³/h' }, { name: 'baseline', dir: 'state', v: base(s) ?? NaN, unit: 'm³/h' }],
       m: [{ file: PL, from: 'q = max(0, obj.DmaFlow', n: 1 }],
       links: [{ id: `n.base${n}`, label: 'Baseline' }, { id: `n.burst${n}`, label: 'Burst' }, { id: `n.mnf${n}`, label: 'Night flow' }],
     },
     [`n.p${n}`]: {
-      title: `DMA${n} critical-node pressure`, type: 'AI — pressure transmitter',
+      get title() { return `${dmaName(i)} critical-node pressure` }, type: 'AI — pressure transmitter',
       what: 'Pressure at the worst-served node of the district. −2.5 bar = 0 mA wire break.',
       pins: s => [{ name: 'pressure', dir: 'out', v: N(s).dmaPressureBar[i], unit: 'bar' }, { name: 'sensor fault (latched)', dir: 'state', v: N(s).alarms.pressureSensor[i] }],
       m: [{ file: NC, from: 'obj.AlarmPressureSensor = ', n: 2, note: 'plausibility −0.5 … 10.5 bar' }],
@@ -663,7 +680,7 @@ const dmaDefs = (i: number): Record<string, Def> => {
       links: [{ id: `n.low${n}`, label: 'Low pressure' }],
     },
     [`n.low${n}`]: {
-      title: `DMA${n} low pressure — CMP + TON`, type: 'CMP + TON — delayed, hysteresis clear',
+      get title() { return `${dmaName(i)} low pressure — CMP + TON` }, type: 'CMP + TON — delayed, hysteresis clear',
       what: 'Below LowPressBar for 60 s (sensor healthy) → LOW PRESSURE. Clears above LowPressBar + 0.3 bar.',
       pins: s => [{ name: 'pressure', dir: 'in', v: N(s).dmaPressureBar[i], unit: 'bar', ref: `n.p${n}` },
         ...tpins('low pressure', L(s).timers.lowPress[i], L(s).lowPressCond[i], 'IN = PT ok ∧ P < limit'), { name: 'LOW PRESSURE', dir: 'out', v: N(s).alarms.lowPressure[i] }],
@@ -672,7 +689,7 @@ const dmaDefs = (i: number): Record<string, Def> => {
       st: [{ file: ST, from: 'tonLow[i](IN', n: 3 }],
     },
     [`n.base${n}`]: {
-      title: `DMA${n} flow baseline — EWMA`, type: 'FILTER — exponential moving average',
+      get title() { return `${dmaName(i)} flow baseline — EWMA` }, type: 'FILTER — exponential moving average',
       what: 'Baseline = 15-min moving average of the inlet flow (τ = 60 s while arming after start-up). Frozen while a burst is being confirmed so the burst cannot hide itself; tracks again once latched.',
       pins: s => [{ name: 'flow', dir: 'in', v: N(s).dmaFlowM3h[i], unit: 'm³/h', ref: `n.q${n}` }, { name: 'armed', dir: 'in', v: L(s).armed, ref: 'n.arm' },
         { name: 'frozen (confirming)', dir: 'in', v: L(s).burstCond[i] && !N(s).alarms.burst[i] }, { name: 'baseline', dir: 'out', v: base(s) ?? NaN, unit: 'm³/h', ref: `n.burst${n}` }],
@@ -681,7 +698,7 @@ const dmaDefs = (i: number): Record<string, Def> => {
       st: [{ file: ST, from: 'IF NOT baseInit[i]', n: 4 }],
     },
     [`n.burst${n}`]: {
-      title: `DMA${n} burst — CMP + TON + SR`, type: 'CMP + TON + SR — latched alarm',
+      get title() { return `${dmaName(i)} burst — CMP + TON + SR` }, type: 'CMP + TON + SR — latched alarm',
       what: 'Flow above 1.3 × baseline + 20 m³/h for 30 s (once armed) latches BURST. Optional local auto-isolation of the DMA inlet is off by default — SPECTRAL proposes the isolation (Mode 4) or executes it inside the signed envelope (Mode 5).',
       pins: s => [{ name: 'flow', dir: 'in', v: N(s).dmaFlowM3h[i], unit: 'm³/h', ref: `n.q${n}` }, { name: 'threshold', dir: 'state', v: thr(s), unit: 'm³/h', ref: `n.base${n}` },
         ...tpins('burst', L(s).timers.burst[i], L(s).burstCond[i], 'IN = armed ∧ Q > threshold'), { name: 'BURST (latched)', dir: 'out', v: N(s).alarms.burst[i] }],
@@ -691,7 +708,7 @@ const dmaDefs = (i: number): Record<string, Def> => {
       st: [{ file: ST, from: 'tonBurst[i](IN', n: 2 }],
     },
     [`n.mnf${n}`]: {
-      title: `DMA${n} minimum night flow`, type: 'INTEGRATOR — window average',
+      get title() { return `${dmaName(i)} minimum night flow` }, type: 'INTEGRATOR — window average',
       what: 'Average inlet flow 02:00–04:00, when almost nobody uses water: what is left is mostly leakage. Above MnfLimit at 04:00 → night-flow warning (small leaks the burst logic cannot see).',
       pins: s => [{ name: 'window open', dir: 'in', v: L(s).mnfWindow }, { name: 'last average', dir: 'out', v: N(s).mnfM3h[i] ?? NaN, unit: 'm³/h' },
         { name: 'limit', dir: 'par', v: N(s).mnfLimitM3h[i], unit: 'm³/h' }, { name: 'NIGHT FLOW', dir: 'out', v: N(s).alarms.nightFlow[i] }],
@@ -701,11 +718,9 @@ const dmaDefs = (i: number): Record<string, Def> => {
   }
 }
 
-const VNAMES = ['V-DMA1', 'V-DMA2', 'V-DMA3', 'V-ISO-17', 'V-ISO-18', 'V-BYP-23']
-const NORMAL = [true, true, true, true, true, false]
 export const mailboxTerms = (s: S, k: number): Term[] => {
   const v = N(s).valves[k]
-  const away = !NORMAL[k]
+  const away = !(NET.valves[k]?.normalOpen ?? true)
   return [
     { label: 'valve known', v: true },
     { label: 'authority REMOTE (granted on the HMI)', v: v.authority === 'REMOTE' },
@@ -718,11 +733,12 @@ export const mailboxTerms = (s: S, k: number): Term[] => {
 }
 
 const valveDefs = (k: number): Record<string, Def> => {
-  const id = VNAMES[k], n = k + 1
+  const n = k + 1
+  const id = () => NET.valves[k]?.id ?? `valve #${n}`
   const V = (s: S) => N(s).valves[k]
   return {
     [`n.v${n}`]: {
-      title: `${id} — command, revert, travel`, type: 'LATCH + TON ×2 — valve function block',
+      get title() { return `${id()} — command, revert, travel` }, type: 'LATCH + TON ×2 — valve function block',
       what: `Commanded position written by the operator (HMI), by SPECTRAL (Mode 4 OperatorApproved / Mode 5 ClosedLoop, through the mailbox checks) or by the PLC itself. A Mode 5 action reverts after RevertTimeout unless confirmed. The travel TON raises a valve fault if the limit switch does not confirm within TravelTimeout.`,
       pins: s => [{ name: 'authority', dir: 'par', v: V(s).authority }, { name: 'in Mode 5 envelope', dir: 'par', v: V(s).closedLoopAllowed },
         { name: 'command source', dir: 'state', v: V(s).source }, { name: 'request id', dir: 'state', v: V(s).requestId || '—' },
@@ -736,8 +752,8 @@ const valveDefs = (k: number): Record<string, Def> => {
       links: [{ id: 'n.mailbox', label: 'SPECTRAL mailbox checks' }],
     },
     [`n.v${n}.do`]: {
-      title: id, type: 'DO — motorised valve (open command, ZSO / ZSC limit switches)',
-      what: `${k < 3 ? `Inlet valve of DMA${n}` : k === 5 ? 'Normally closed cross-connection DMA2 → DMA3 (re-supply after isolating S-17)' : `Isolation valve of segment S-17`}. 30 s full stroke.`,
+      get title() { return id() }, type: 'DO — motorised valve (open command, ZSO / ZSC limit switches)',
+      get what() { return `${valveRole(NET.valves[k])}. 30 s full stroke.` },
       pins: s => [{ name: 'open command', dir: 'out', v: V(s).cmdOpen }, { name: 'position', dir: 'in', v: V(s).positionPct, unit: '%' },
         { name: 'ZSO open limit', dir: 'in', v: V(s).open }, { name: 'ZSC closed limit', dir: 'in', v: V(s).closed }, { name: 'stuck (sim)', dir: 'state', v: !!s.sim.valveStuck[k] }],
       m: [{ file: NC, from: '% ---- 5. Write outputs', n: 4 }, { file: PL, from: '% ---- valve actuators', n: 5, note: 'plant: actuator' }],
@@ -747,8 +763,8 @@ const valveDefs = (k: number): Record<string, Def> => {
 }
 
 const networkDefs: Record<string, Def> = {
-  ...dmaDefs(0), ...dmaDefs(1), ...dmaDefs(2),
-  ...valveDefs(0), ...valveDefs(1), ...valveDefs(2), ...valveDefs(3), ...valveDefs(4), ...valveDefs(5),
+  ...Object.assign({}, ...Array.from({ length: LIMITS.maxDmas }, (_, i) => dmaDefs(i))),
+  ...Object.assign({}, ...Array.from({ length: LIMITS.maxValves }, (_, k) => valveDefs(k))),
   'n.arm': {
     title: 'Burst detection armed — TON', type: 'TON — start-up arming',
     what: 'After a PLC restart the baselines settle first (τ 60 s); burst detection is armed only after ArmTime. Prevents false bursts at start-up.',
@@ -776,14 +792,14 @@ const networkDefs: Record<string, Def> = {
   },
   'n.mailbox': {
     title: 'SPECTRAL write path — remoteValve checks', type: 'AND (ordered) — the PLC is the final enforcer',
-    what: 'Every remoteValve request from SPECTRAL is checked in this order; the first failing check is returned as the refusal reason in the ack. Shown for closing V-ISO-17 in Mode 5 (the demo action). Authority and the Mode 5 envelope can only be changed on the local HMI.',
-    pins: s => mailboxTerms(s, 3).map((t): Pin => ({ name: t.label, dir: 'in', v: t.v, ref: t.ref }))
+    get what() { return `Every remoteValve request from SPECTRAL is checked in this order; the first failing check is returned as the refusal reason in the ack. Shown for ${NET.valves[demoValve()]?.id ?? 'the first valve'} in Mode 5 (the demo action). Authority and the Mode 5 envelope can only be changed on the local HMI.` },
+    pins: s => mailboxTerms(s, demoValve()).map((t): Pin => ({ name: t.label, dir: 'in', v: t.v, ref: t.ref }))
       .concat([{ name: 'Mode 5 active / max', dir: 'state', v: `${N(s).closedLoopActive} / ${N(s).maxClosedLoopActive}` }, { name: 'last refusal', dir: 'out', v: N(s).lastReject || '—' }]),
-    view: s => <>{[3, 4, 5].map(k => <div key={k}><p className="note"><b>{VNAMES[k]}</b> — Mode 5 {NORMAL[k] ? 'close' : 'open'}</p>
+    view: s => <>{NET.valves.map((v, k) => ({ v, k })).filter(({ v }) => v.kind !== 'inlet').slice(0, 4).map(({ v, k }) => <div key={k}><p className="note"><b>{v.id}</b> — Mode 5 {v.normalOpen ? 'close' : 'open'}</p>
       <GateView op="AND" ordered terms={mailboxTerms(s, k)} out={mailboxTerms(s, k).every(t => t.v)} /></div>)}</>,
     m: [{ file: NC, from: 'case "remoteValve"', to: 'case "confirmRemote"' }, { file: WP, from: 'if src == "SPECTRAL" && ~ismember(name, obj.RemoteCmds)', n: 2, note: 'routing: SPECTRAL may only send remote commands' }],
     st: [{ file: ST, from: '(* ---- 6. SPECTRAL mailbox', to: 'RemoteOk :=' }],
-    links: [{ id: 'n.link', label: 'Link' }, { id: 'n.gap', label: 'Busy' }, { id: 'n.v4', label: 'V-ISO-17' }],
+    get links() { return [{ id: 'n.link', label: 'Link' }, { id: 'n.gap', label: 'Busy' }, { id: `n.v${demoValve() + 1}`, label: NET.valves[demoValve()]?.id ?? 'valve' }] },
   },
 }
 

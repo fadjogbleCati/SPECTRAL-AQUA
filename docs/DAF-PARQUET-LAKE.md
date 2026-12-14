@@ -21,8 +21,9 @@ a plain dump would miss.
    Every row therefore carries `process_time_s` (plant time) as well as `time_utc`. Models are
    built on plant time.
 
-3. **Split the data into runs.** A new `run_id` starts when the PLC (re)connects or the
-   simulator is reset. A window must never span two runs. Without runs, a reset would teach a
+3. **Split the data into runs.** A new `run_id` starts when the PLC (re)connects, the
+   simulator is reset, or a new network topology is loaded. Each run manifest records the network
+   (`network`, `networkHash`), so a model can be checked against the network it runs on. A window must never span two runs. Without runs, a reset would teach a
    model that the tank can jump from 90 % to 50 % in one second.
 
 4. **Record the labels, not only the signals.** Supervised models need ground truth.

@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { AlertTriangle, Bell, Droplets, FlaskConical, Gauge, OctagonX, Power, RotateCcw, Siren, Zap } from 'lucide-react'
 import { Card } from './ui/Card'
 import { Badge } from './ui/Badge'
@@ -135,9 +136,9 @@ export function QualityCard({ s, cmd }: { s: PlcStatus; cmd: Cmd }) {
       </div>
       <table className="w-full text-xs tabular">
         <thead><tr className="text-[var(--sp-text-muted)]"><th className="text-left font-medium">DMA</th><th className="text-right font-medium">Cl mg/L</th><th className="text-right font-medium">NTU</th><th className="text-right font-medium">pH</th></tr></thead>
-        <tbody>{[0, 1, 2].map(i => (
-          <tr key={i} className="border-t border-[var(--sp-card-border)]">
-            <td className="py-1 font-semibold">DMA{i + 1}</td>
+        <tbody>{s.network.dmaIds.map((id, i) => (
+          <tr key={id} className="border-t border-[var(--sp-card-border)]">
+            <td className="py-1 font-semibold">{id}</td>
             <td className={`text-right ${q.alarms.chlorineLow[i] || q.alarms.chlorineHigh[i] ? 'text-sms-error font-bold' : ''}`}>{fmt(q.clDmaMgL[i], 2)}</td>
             <td className={`text-right ${q.alarms.turbidity[i] ? 'text-sms-error font-bold' : ''}`}>{fmt(q.turbDmaNtu[i], 2)}</td>
             <td className={`text-right ${q.alarms.ph[i] ? 'text-sms-error font-bold' : ''}`}>{fmt(q.phDma[i], 2)}</td>
@@ -213,7 +214,7 @@ export function Chart({ data, series, yMax, unit, height = 150 }: {
       <text x={W / 2} y={H - 3} fontSize={10} textAnchor="middle" fill="#64748b">{unit}</text>
       {series.map(sr => (
         <polyline key={sr.label} fill="none" stroke={sr.color} strokeWidth={1.8} strokeDasharray={sr.dash ? '4 3' : undefined}
-          points={data.map(p => `${x(p.h).toFixed(1)},${y(sr.get(p)).toFixed(1)}`).join(' ')} />
+          points={data.filter(p => Number.isFinite(sr.get(p))).map(p => `${x(p.h).toFixed(1)},${y(sr.get(p)).toFixed(1)}`).join(' ')} />
       ))}
     </svg>
   )
@@ -221,7 +222,11 @@ export function Chart({ data, series, yMax, unit, height = 150 }: {
 
 const SERIES = ['#C20E1A', '#0475BB', '#059669', '#D97706', '#7C3AED']
 
-export function TrendCard({ trend }: { trend: TrendPoint[] }) {
+export function TrendCard({ trend, dmaIds }: { trend: TrendPoint[]; dmaIds: string[] }) {
+  // up to four DMAs in the fixed series colours; more go to the DAF signals page
+  const shown = dmaIds.slice(0, 4)
+  const col = (i: number) => [SERIES[1], SERIES[2], SERIES[3], SERIES[4]][i]
+  const lastP = dmaIds.length - 1
   const legend = (items: [string, string][]) => (
     <div className="flex flex-wrap gap-3 text-[11px] text-[var(--sp-text-muted)]">
       {items.map(([l, c]) => <span key={l} className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full" style={{ background: c }} />{l}</span>)}
@@ -231,16 +236,16 @@ export function TrendCard({ trend }: { trend: TrendPoint[] }) {
     <Card title="Trends" subtitle="process time · last 12 h" action={<Gauge className="h-4 w-4 text-[var(--sp-text-muted)]" />}>
       <div className="grid md:grid-cols-2 gap-4">
         <div>
-          {legend([['DMA1', SERIES[1]], ['DMA2', SERIES[2]], ['DMA3', SERIES[3]], ['leak S-17', SERIES[0]]])}
+          {legend([...shown.map((d, i): [string, string] => [d, col(i)]), ['leak', SERIES[0]]])}
           <Chart data={trend} yMax={160} unit="flow m³/h" series={[
-            { label: 'DMA1', color: SERIES[1], get: p => p.flow[0] }, { label: 'DMA2', color: SERIES[2], get: p => p.flow[1] },
-            { label: 'DMA3', color: SERIES[3], get: p => p.flow[2] }, { label: 'leak', color: SERIES[0], get: p => p.leak, dash: true }]} />
+            ...shown.map((d, i) => ({ label: d, color: col(i), get: (p: TrendPoint) => p.flow[i] ?? NaN })),
+            { label: 'leak', color: SERIES[0], get: p => p.leak, dash: true }]} />
         </div>
         <div>
-          {legend([['tank T1', SERIES[1]], ['reservoir R1', SERIES[4]], ['P DMA3 ×20', SERIES[3]]])}
+          {legend([['tank T1', SERIES[1]], ['reservoir R1', SERIES[4]], [`P ${dmaIds[lastP] ?? ''} ×20`, SERIES[3]]])}
           <Chart data={trend} yMax={100} unit="level % · pressure" series={[
             { label: 'tank', color: SERIES[1], get: p => p.tank }, { label: 'res', color: SERIES[4], get: p => p.res },
-            { label: 'p3', color: SERIES[3], get: p => p.press[2] * 20, dash: true }]} />
+            { label: 'p', color: SERIES[3], get: p => (p.press[lastP] ?? NaN) * 20, dash: true }]} />
         </div>
       </div>
     </Card>
@@ -248,13 +253,21 @@ export function TrendCard({ trend }: { trend: TrendPoint[] }) {
 }
 
 export function SimCard({ s, cmd }: { s: PlcStatus; cmd: Cmd }) {
-  const sim = s.sim
+  const sim = s.sim, t = s.network.topology
+  const sites = [...t.segments.map(x => x.id), ...t.dmas.map(d => d.id)]
+  const [pt, setPt] = useState(t.dmas[t.dmas.length - 1]?.id ?? 'DMA1')
+  const [vs, setVs] = useState(t.valves.find(v => v.kind === 'isolation')?.id ?? t.valves[0]?.id)
+  const ptI = Math.max(0, s.network.dmaIds.indexOf(pt)), vsI = Math.max(0, s.network.valves.findIndex(v => v.id === vs))
+  const pick = 'text-xs rounded-md border border-[var(--sp-card-border)] bg-[var(--sp-bg-secondary)] px-1 py-0.5'
   return (
     <Card title="Simulation · fault injection" subtitle="plant side of the soft-PLC (not field commands)" borderColor="amber"
       action={<Droplets className="h-4 w-4 text-sms-warning" />}>
       <div className="flex items-center gap-2 mb-3">
-        <span className="text-xs text-[var(--sp-text-muted)] w-20">S-17 pipe</span>
-        <Seg value={sim.leak} options={['none', 'leak', 'burst'] as const} onPick={v => cmd({ cmd: 'injectLeak', value: v })} />
+        <select className={pick} value={sim.leakAt} title="Where the leak is"
+          onChange={e => cmd({ cmd: 'injectLeak', value: sim.leak, at: e.target.value })}>
+          {sites.map(x => <option key={x} value={x}>{x}</option>)}
+        </select>
+        <Seg value={sim.leak} options={['none', 'leak', 'burst'] as const} onPick={v => cmd({ cmd: 'injectLeak', value: v, at: sim.leakAt })} />
       </div>
       <div className="grid grid-cols-2 gap-x-4 gap-y-1.5">
         <Toggle on={sim.pumpFault[0]} label="PU-1 fault" onChange={v => cmd({ cmd: 'injectPumpFault', pump: 1, value: v })} />
@@ -262,8 +275,14 @@ export function SimCard({ s, cmd }: { s: PlcStatus; cmd: Cmd }) {
         <Toggle on={sim.contamination} label="Raw-water event" onChange={v => cmd({ cmd: 'injectContamination', value: v })} />
         <Toggle on={sim.powerFail} label="Mains failure" onChange={v => cmd({ cmd: 'setPowerFail', value: v })} />
         <Toggle on={sim.dischargeClosed} label="Discharge closed" onChange={v => cmd({ cmd: 'closeDischarge', value: v })} />
-        <Toggle on={sim.pressureSensorFault[2]} label="PT-DMA3 broken" onChange={v => cmd({ cmd: 'injectPressureSensorFault', dma: 3, value: v })} />
-        <Toggle on={sim.valveStuck[3]} label="V-ISO-17 stuck" onChange={v => cmd({ cmd: 'injectValveStuck', valve: 'V-ISO-17', value: v })} />
+        <span className="inline-flex items-center gap-1">
+          <Toggle on={!!sim.pressureSensorFault[ptI]} label="PT broken" onChange={v => cmd({ cmd: 'injectPressureSensorFault', dma: ptI + 1, value: v })} />
+          <select className={pick} value={pt} onChange={e => setPt(e.target.value)}>{s.network.dmaIds.map(d => <option key={d}>{d}</option>)}</select>
+        </span>
+        <span className="inline-flex items-center gap-1">
+          <Toggle on={!!sim.valveStuck[vsI]} label="stuck" onChange={v => cmd({ cmd: 'injectValveStuck', valve: vs, value: v })} />
+          <select className={pick} value={vs} onChange={e => setVs(e.target.value)}>{s.network.valves.map(v => <option key={v.id}>{v.id}</option>)}</select>
+        </span>
         <Toggle on={sim.analyzerFault[0]} label="Plant Cl analyzer" onChange={v => cmd({ cmd: 'injectAnalyzerFault', index: 1, value: v })} />
       </div>
       {sim.intakeFault && (

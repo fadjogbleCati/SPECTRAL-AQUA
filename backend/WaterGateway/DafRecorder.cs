@@ -202,7 +202,12 @@ public sealed class DafRecorder(IConfiguration config, ILogger<DafRecorder> log,
             schemaVersion = SchemaVersion, runId = _runId, startedUtc = t,
             startProcessTimeS = Num(st["processTime"]), timeScale = Num(st["timeScale"]),
             source = "SPECTRAL-AQUA water gateway (MATLAB soft-PLC + simulated plant)",
-            simulated = st["sim"] is not null, samplePeriodS = _samplePeriod, tags
+            simulated = st["sim"] is not null, samplePeriodS = _samplePeriod,
+            // the distribution network the data comes from: models trained on one network
+            // must be checked again before they run on another (see model-template/CONTRACT.md)
+            networkHash = st["network"]?["topology"]?["hash"]?.ToString(),
+            network = st["network"]?["topology"]?.DeepClone(),
+            tags
         };
         var dir = Path.Combine(_root, "runs");
         Directory.CreateDirectory(dir);

@@ -2,7 +2,7 @@ import { useState, type ReactNode } from 'react'
 import { Factory, Gauge, FlaskConical, Network as NetIcon } from 'lucide-react'
 import type { PlcStatus, Timer } from './plc'
 import { DrillProvider } from './Drill'
-import { mailboxTerms } from './drillDefs'
+import { demoValve, mailboxTerms, setDrillNetwork } from './drillDefs'
 import { ArrowDefs, Bar, Block, Chips, Dots, Legend, Section, Tag, Wire, Xref, k, mmss, tfrac, ttxt, type Kind } from './Fbd'
 
 /* =========================================================================
@@ -52,6 +52,7 @@ export default function LogicView({ s }: { s: S }) {
     try { return (localStorage.getItem('water-logic-prog') as Prog) || 'treat' } catch { return 'treat' }
   })
   const pick = (p: Prog) => { setProg(p); try { localStorage.setItem('water-logic-prog', p) } catch { /* ignore */ } }
+  setDrillNetwork(s.network.topology)                          // drill-down titles follow the loaded network
   if (!s.treatment || !s.logic?.timers) {
     return <div className="fbd-card text-sm">This PLC build does not stream the treatment program or the timer image — restart <code>water_plc_main</code>.</div>
   }
@@ -384,7 +385,7 @@ function QualityFbd({ s }: { s: S }) {
   const q = s.quality, L = s.logic, tm = L.timers, a = q.alarms
   const doseKind: Kind = q.doseMgL > 0 ? 'analog' : 'off'
   return (
-    <svg viewBox={`0 0 ${W} 690`} role="img" aria-label="Dosing and quality function block diagram">
+    <svg viewBox={`0 0 ${W} ${690 + (q.clDmaMgL.length - 3) * 62}`} role="img" aria-label="Dosing and quality function block diagram">
       <ArrowDefs />
       <Cols labels={['FIELD INPUTS', 'SIGNAL CONDITIONING', 'CONTROL', 'OUTPUT LOGIC', 'PROTECTION', 'FIELD OUTPUTS']} />
       <Section y={46} w={W} title="① CHLORINE RESIDUAL — flow-paced feed-forward + PI trim" />
@@ -434,20 +435,21 @@ function QualityFbd({ s }: { s: S }) {
       <Xref x={X.out} y={400} w={200} name={q.qualityOK ? 'QualityOK → PUMP STATION' : 'HOLD → PUMP STATION'} on={q.qualityOK} good id="p.permit" />
 
       <Section y={484} w={W} title="③ DMA QUALITY ALARMS — on-delay, self-clearing (operator + SPECTRAL quality agent)" />
-      {[0, 1, 2].map(i => {
+      {q.clDmaMgL.map((_, i) => {
         const y = 500 + i * 62
+        const id = s.network.dmaIds[i] ?? `DMA${i + 1}`
         const any = a.chlorineLow[i] || a.chlorineHigh[i] || a.turbidity[i] || a.ph[i]
         return (
           <g key={i}>
-            <Tag x={X.in} y={y + 4} w={TW + 20} io={`AI · DMA${i + 1}`} label={`Cl ${n1(q.clDmaMgL[i], 2)} · ${n1(q.turbDmaNtu[i], 2)} NTU`} value={`pH ${n1(q.phDma[i])}`} kind="analog" id={`q.dma${i + 1}`} />
+            <Tag x={X.in} y={y + 4} w={TW + 20} io={`AI · ${id}`} label={`Cl ${n1(q.clDmaMgL[i], 2)} · ${n1(q.turbDmaNtu[i], 2)} NTU`} value={`pH ${n1(q.phDma[i])}`} kind="analog" id={`q.dma${i + 1}`} />
             <Wire pts={[[X.in + TW + 20, y + 21], [X.tin, y + 21]]} kind="analog" />
-            <Block x={X.tin} y={y} w={440} h={44} title={`CMP×4 · TON×4  DMA${i + 1}`} kind={any ? 'alarm' : 'on'} id={`q.dma${i + 1}`}>
+            <Block x={X.tin} y={y} w={440} h={44} title={`CMP×4 · TON×4  ${id}`} kind={any ? 'alarm' : 'on'} id={`q.dma${i + 1}`}>
               <Chips x={X.tin + 200} y={y + 17} items={[
                 { t: 'Cl LOW', ok: !a.chlorineLow[i] }, { t: 'Cl HIGH', ok: !a.chlorineHigh[i] }, { t: 'TURB', ok: !a.turbidity[i] }, { t: 'pH', ok: !a.ph[i] }]} />
               <text x={X.tin + 200} y={y + 36} className="bsub">0.2–2.0 mg/L · 1 NTU · pH 6.5–8.5</text>
             </Block>
             <Wire pts={[[X.tin + 440, y + 22], [X.out, y + 22]]} kind={any ? 'alarm' : 'off'} />
-            <Xref x={X.out} y={y + 22} w={200} name={any ? `DMA${i + 1} QUALITY ALARM` : `DMA${i + 1} quality OK`} on={any} id={`q.dma${i + 1}`} />
+            <Xref x={X.out} y={y + 22} w={200} name={any ? `${id} QUALITY ALARM` : `${id} quality OK`} on={any} id={`q.dma${i + 1}`} />
           </g>
         )
       })}
@@ -457,27 +459,28 @@ function QualityFbd({ s }: { s: S }) {
 
 /* ============================ NETWORK + SPECTRAL ========================== */
 
-const VN = ['V-DMA1', 'V-DMA2', 'V-DMA3', 'V-ISO-17', 'V-ISO-18', 'V-BYP-23']
-
 function NetworkFbd({ s }: { s: S }) {
   const n = s.network, L = s.logic, tm = L.timers
-  const VY = (k2: number) => 446 + k2 * 56
-  const mb = mailboxTerms(s, 3)
+  const m = n.dmaIds.length, off = (m - 3) * 112          // rows follow the loaded topology
+  const VY = (k2: number) => 446 + off + k2 * 56
+  const dv = demoValve()
+  const mb = mailboxTerms(s, dv)
   const mbOk = mb.every(t => t.v)
+  const H = Math.max(790 + off, VY(n.valves.length - 1) + 70)
   return (
-    <svg viewBox={`0 0 ${W} 790`} role="img" aria-label="Network and SPECTRAL write path function block diagram">
+    <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Network and SPECTRAL write path function block diagram">
       <ArrowDefs />
       <Cols labels={['FIELD INPUTS', 'SIGNAL CONDITIONING', 'DETECTION', 'LEAKAGE', 'VALVE FUNCTION BLOCKS', 'FIELD OUTPUTS']} />
       <Section y={46} w={W} title="① DMA SUPERVISION — burst, low pressure, minimum night flow" />
       <TonB x={X.tout} y={60} w={250} id="n.arm" t={tm.arm} title="TON  BURST DETECTION ARMED" sub={L.armed ? 'armed' : 'settling'} />
-      {[0, 1, 2].map(i => {
+      {n.dmaIds.map((id, i) => {
         const y = 66 + i * 112
         const b = n.baselineM3h[i]
         const thr = b == null ? NaN : 1.3 * b + 20
         return (
           <g key={i}>
-            <Tag x={X.in} y={y} w={TW} io={`AI · FT-DMA${i + 1}`} label="Inlet flow" value={`${n1(n.dmaFlowM3h[i], 0)} m³/h`} kind="analog" id={`n.q${i + 1}`} />
-            <Tag x={X.in} y={y + 52} w={TW} io={`AI · PT-DMA${i + 1}`} label="Critical node" value={n.alarms.pressureSensor[i] ? 'FAULT' : `${n1(n.dmaPressureBar[i], 2)} bar`}
+            <Tag x={X.in} y={y} w={TW} io={`AI · FT-${id}`} label="Inlet flow" value={`${n1(n.dmaFlowM3h[i], 0)} m³/h`} kind="analog" id={`n.q${i + 1}`} />
+            <Tag x={X.in} y={y + 52} w={TW} io={`AI · PT-${id}`} label="Critical node" value={n.alarms.pressureSensor[i] ? 'FAULT' : `${n1(n.dmaPressureBar[i], 2)} bar`}
               kind={n.alarms.pressureSensor[i] ? 'alarm' : 'analog'} id={`n.p${i + 1}`} />
             <Wire pts={[[X.in + TW, y + 17], [X.cond, y + 17]]} kind="analog" />
             <Block x={X.cond} y={y - 4} w={TW} h={44} title="EWMA  BASELINE" kind="analog" id={`n.base${i + 1}`}>
@@ -491,7 +494,7 @@ function NetworkFbd({ s }: { s: S }) {
             <Block x={X.tin} y={y + 52} w={TW} h={50} title="CMP+TON  LOW PRESSURE" kind={kv(n.alarms.lowPressure[i], true)} id={`n.low${i + 1}`}>
               <Bar x={X.tin + 10} y={y + 86} w={TW - 20} frac={tfrac(tm.lowPress[i])} text={`P < 1.5 bar: ${ttxt(tm.lowPress[i])}`} alarm />
             </Block>
-            <Xref x={X.logic - 22} y={y + 26} w={70} name={`FT-DMA${i + 1}`} on state="analog" id={`n.q${i + 1}`} />
+            <Xref x={X.logic - 22} y={y + 26} w={70} name={`FT-${id}`} on state="analog" id={`n.q${i + 1}`} />
             <Wire pts={[[X.logic + 48, y + 26], [X.logic + 62, y + 26]]} kind="analog" />
             <Block x={X.logic + 62} y={y + 4} w={190} h={44} title="INTEGRATE  NIGHT FLOW" kind={kv(n.alarms.nightFlow[i], true)} id={`n.mnf${i + 1}`}>
               <Txt x={X.logic + 70} y={y + 38}>02–04 h {L.mnfWindow ? '● ' : ''}avg {n.mnfM3h[i] == null ? '—' : n1(n.mnfM3h[i] as number, 0)} / {n.mnfLimitM3h[i]} m³/h</Txt>
@@ -502,31 +505,31 @@ function NetworkFbd({ s }: { s: S }) {
         )
       })}
 
-      <Section y={404} w={W} title="② SPECTRAL WRITE PATH — every remote command is checked by the PLC (final enforcer)" />
-      <Tag x={X.in} y={430} w={TW} io="LINK · SPECTRAL" label="Safety Gateway" value={n.linkAlive ? 'ALIVE' : 'LOST'} kind={n.linkAlive ? 'on' : n.alarms.linkLost ? 'alarm' : 'off'} id="n.link" />
-      <Wire pts={[[X.in + TW, 447], [X.tin, 447]]} kind={n.linkAlive ? 'on' : 'off'} label="remoteValve" />
-      <TonB x={X.cond} y={530} id="n.gap" t={tm.gap} title="OR+TON  BUSY / GAP" sub={L.busy ? 'BUSY' : 'free'} />
-      <Wire pts={[[X.cond + TW, 557], [X.tin, 557]]} kind={L.busy ? 'alarm' : 'on'} />
-      <Block x={X.tin} y={430} w={TW + 30} h={196} title="AND (ordered)  MAILBOX" sub="V-ISO-17 · Mode 5" kind={mbOk ? 'on' : 'off'} id="n.mailbox">
-        <Dots x={X.tin + 10} y={454} step={20} terms={mb.map(t => ({
+      <Section y={404 + off} w={W} title="② SPECTRAL WRITE PATH — every remote command is checked by the PLC (final enforcer)" />
+      <Tag x={X.in} y={430 + off} w={TW} io="LINK · SPECTRAL" label="Safety Gateway" value={n.linkAlive ? 'ALIVE' : 'LOST'} kind={n.linkAlive ? 'on' : n.alarms.linkLost ? 'alarm' : 'off'} id="n.link" />
+      <Wire pts={[[X.in + TW, 447 + off], [X.tin, 447 + off]]} kind={n.linkAlive ? 'on' : 'off'} label="remoteValve" />
+      <TonB x={X.cond} y={530 + off} id="n.gap" t={tm.gap} title="OR+TON  BUSY / GAP" sub={L.busy ? 'BUSY' : 'free'} />
+      <Wire pts={[[X.cond + TW, 557 + off], [X.tin, 557 + off]]} kind={L.busy ? 'alarm' : 'on'} />
+      <Block x={X.tin} y={430 + off} w={TW + 30} h={196} title="AND (ordered)  MAILBOX" sub={`${n.valves[dv]?.id ?? '—'} · Mode 5`} kind={mbOk ? 'on' : 'off'} id="n.mailbox">
+        <Dots x={X.tin + 10} y={454 + off} step={20} terms={mb.map(t => ({
           ok: t.v, label: t.label.replace('Mode 5: ', 'M5: ').replace(' (granted on the HMI)', '').replace('OperatorApproved (4) or ClosedLoop (5)', '4 or 5').replace(' (no travel fault)', '').slice(0, 30) }))} />
       </Block>
-      <text x={X.tin} y={646} className="bsub">last refusal: {n.lastReject || '—'}</text>
-      <text x={X.tin} y={662} className="bsub">Mode 5 active {n.closedLoopActive}/{n.maxClosedLoopActive} · reverts {n.revertCount}</text>
-      <Wire pts={[[X.tin + TW + 30, 466], [X.tout - 30, 466], [X.tout - 30, VY(5) + 20]]} kind={mbOk ? 'on' : 'off'} arrow={false} />
+      <text x={X.tin} y={646 + off} className="bsub">last refusal: {n.lastReject || '—'}</text>
+      <text x={X.tin} y={662 + off} className="bsub">Mode 5 active {n.closedLoopActive}/{n.maxClosedLoopActive} · reverts {n.revertCount}</text>
+      <Wire pts={[[X.tin + TW + 30, 466 + off], [X.tout - 30, 466 + off], [X.tout - 30, VY(n.valves.length - 1) + 20]]} kind={mbOk ? 'on' : 'off'} arrow={false} />
       {n.valves.map((v, k2) => {
         const y = VY(k2)
         const kind: Kind = v.fault ? 'alarm' : v.revertPending ? 'analog' : v.cmdOpen ? 'on' : 'off'
         return (
           <g key={k2}>
             <Wire pts={[[X.tout - 30, y + 20], [X.tout, y + 20]]} kind={v.authority === 'REMOTE' ? 'on' : 'off'} />
-            <Block x={X.tout} y={y} w={250} h={46} title={`VALVE  ${VN[k2] ?? v.id}`} sub={v.authority} kind={kind} id={`n.v${k2 + 1}`}>
+            <Block x={X.tout} y={y} w={250} h={46} title={`VALVE  ${v.id}`} sub={v.authority} kind={kind} id={`n.v${k2 + 1}`}>
               {v.revertPending
                 ? <Bar x={X.tout + 10} y={y + 32} w={150} frac={tfrac(tm.revert[k2])} text={`revert in ${n1(v.revertRemainingS, 0)} s`} />
                 : <Txt x={X.tout + 8} y={y + 36}>{v.source}{v.moving ? ' · moving' : ''}{v.closedLoopAllowed ? ' · M5 env' : ''}</Txt>}
             </Block>
             <Wire pts={[[X.tout + 250, y + 20], [X.out, y + 20]]} kind={kind} />
-            <Tag x={X.out} y={y + 3} w={200} io={`DO · ${VN[k2] ?? v.id}`} label={v.fault ? 'TRAVEL FAULT' : v.moving ? 'moving' : v.open ? 'open (ZSO)' : v.closed ? 'closed (ZSC)' : '—'}
+            <Tag x={X.out} y={y + 3} w={200} io={`DO · ${v.id}`} label={v.fault ? 'TRAVEL FAULT' : v.moving ? 'moving' : v.open ? 'open (ZSO)' : v.closed ? 'closed (ZSC)' : '—'}
               value={`${n1(v.positionPct, 0)} %`} kind={kind} id={`n.v${k2 + 1}.do`} />
           </g>
         )
@@ -598,9 +601,9 @@ function Explain({ s, prog }: { s: S; prog: Prog }) {
     if (a.overdose) lines.push({ sev: 'alarm', text: 'OVERDOSE latched → dosing stopped until “Reset alarms”.' })
     if (a.plantTurbidity) lines.push({ sev: 'alarm', text: `Filtered water ${n1(q.turbPlantNtu, 2)} NTU > 1 NTU → QualityOK withdrawn: the pump station stops filling. Clears after ${mmss(L.timers.turbClear.pt)} below 0.7 NTU.` })
     else lines.push({ sev: 'ok', text: `Filtered water ${n1(q.turbPlantNtu, 2)} NTU → QualityOK to the pump station.` })
-    for (const i of [0, 1, 2]) {
+    for (const i of q.clDmaMgL.keys()) {
       const w = [a.chlorineLow[i] && 'chlorine low', a.chlorineHigh[i] && 'chlorine high', a.turbidity[i] && 'turbidity', a.ph[i] && 'pH'].filter(Boolean)
-      if (w.length) lines.push({ sev: 'warn', text: `DMA${i + 1}: ${w.join(', ')}.` })
+      if (w.length) lines.push({ sev: 'warn', text: `${s.network.dmaIds[i]}: ${w.join(', ')}.` })
     }
     structure = ['Analyzer plausibility (RANGE → SR)', 'Flow proving TON', 'PI trim with anti-windup, hold OR', 'Feed-forward + trim → mode select → limit → interlock AND → AO',
       'Overdose CMP → TON → SR', 'QualityOK set / reset TONs → pump-station permit', 'DMA alarms: CMP + TON, self-clearing']
@@ -608,17 +611,17 @@ function Explain({ s, prog }: { s: S; prog: Prog }) {
     const n = s.network, L = s.logic
     file = 'NetworkController.m'
     if (!L.armed) lines.push({ sev: 'info', text: `Burst detection arming (${ttxt(L.timers.arm)}) — baselines settling after start-up.` })
-    for (const i of [0, 1, 2]) {
-      if (n.alarms.burst[i]) lines.push({ sev: 'alarm', text: `DMA${i + 1} BURST: ${n1(n.dmaFlowM3h[i], 0)} m³/h vs baseline ${n1(n.baselineM3h[i] ?? NaN, 0)} → SPECTRAL proposes the isolation.` })
-      if (n.alarms.lowPressure[i]) lines.push({ sev: 'alarm', text: `DMA${i + 1} low pressure ${n1(n.dmaPressureBar[i], 2)} bar.` })
-      if (n.alarms.nightFlow[i]) lines.push({ sev: 'warn', text: `DMA${i + 1} night flow ${n1(n.mnfM3h[i] ?? NaN, 0)} m³/h above ${n.mnfLimitM3h[i]} → hidden leakage.` })
-      if (n.alarms.pressureSensor[i]) lines.push({ sev: 'alarm', text: `DMA${i + 1} pressure transmitter fault (wire break).` })
+    for (const [i, d] of n.dmaIds.entries()) {
+      if (n.alarms.burst[i]) lines.push({ sev: 'alarm', text: `${d} BURST: ${n1(n.dmaFlowM3h[i], 0)} m³/h vs baseline ${n1(n.baselineM3h[i] ?? NaN, 0)} → SPECTRAL proposes the isolation.` })
+      if (n.alarms.lowPressure[i]) lines.push({ sev: 'alarm', text: `${d} low pressure ${n1(n.dmaPressureBar[i], 2)} bar.` })
+      if (n.alarms.nightFlow[i]) lines.push({ sev: 'warn', text: `${d} night flow ${n1(n.mnfM3h[i] ?? NaN, 0)} m³/h above ${n.mnfLimitM3h[i]} → hidden leakage.` })
+      if (n.alarms.pressureSensor[i]) lines.push({ sev: 'alarm', text: `${d} pressure transmitter fault (wire break).` })
     }
     lines.push({ sev: n.linkAlive ? 'ok' : 'warn', text: n.linkAlive ? 'SPECTRAL link alive — remote valve requests are checked by the mailbox AND.' : 'SPECTRAL link not alive → every remote write is refused; local control unaffected.' })
     if (n.alarms.linkLost) lines.push({ sev: 'alarm', text: 'LINK LOST while valves are in REMOTE authority.' })
-    n.valves.forEach((v, k2) => {
-      if (v.revertPending) lines.push({ sev: 'info', text: `${VN[k2]}: Mode 5 action by SPECTRAL — reverts in ${n1(v.revertRemainingS, 0)} s unless confirmed.` })
-      if (v.fault) lines.push({ sev: 'alarm', text: `${VN[k2]}: travel fault (limit switch not reached).` })
+    n.valves.forEach(v => {
+      if (v.revertPending) lines.push({ sev: 'info', text: `${v.id}: Mode 5 action by SPECTRAL — reverts in ${n1(v.revertRemainingS, 0)} s unless confirmed.` })
+      if (v.fault) lines.push({ sev: 'alarm', text: `${v.id}: travel fault (limit switch not reached).` })
     })
     if (n.lastReject) lines.push({ sev: 'warn', text: `Last refused remote command: ${n.lastReject}.` })
     structure = ['Link supervision (heartbeat)', 'Mode 5 revert timers', 'DMA supervision: PT plausibility, low pressure, EWMA baseline, burst CMP → TON → SR, night flow',
