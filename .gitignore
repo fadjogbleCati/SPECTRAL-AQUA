@@ -1,0 +1,30 @@
+# dependencies and builds
+frontend/node_modules/
+frontend/dist/
+backend/**/bin/
+backend/**/obj/
+backend/WaterGateway/wwwroot/
+__pycache__/
+*.pyc
+.venv/
+.ipynb_checkpoints/
+
+# runtime data (DAF Parquet lake, logs)
+data/
+*.log
+plc-matlab/plc.stop
+
+# MATLAB / Simulink build artefacts (rebuilt by build_water_plc_model / generate_water_st)
+plc-simulink/slprj/
+*.slxc
+*.asv
+plc-simulink/WaterPLC_codegen.slx
+plc-simulink/generated_st/*/html/
+
+# Office lock files and local copies
+~$*
+* - Copy.*
+
+# local tools and third-party material
+.claude/
+Global Water Hackathon*.pdf

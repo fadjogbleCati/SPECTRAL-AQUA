@@ -1,0 +1,7 @@
+* text=auto
+*.slx binary
+*.pptx binary
+*.pdf binary
+*.png binary
+*.parquet binary
+*.onnx binary
