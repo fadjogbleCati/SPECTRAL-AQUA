@@ -1,14 +1,19 @@
 function [ValveOut, CmdSource, RevertPending, ClosedLoopActive, RevertCount, ValveFault, MbAck, MbReason] = ...
     mf_valve_mailbox(MbCmd, MbValve, MbValue, MbMode, AuthRemote, AllowCL, LinkAlivePrev, Reset, ...
-                     BurstAlarm, BurstAutoIsolate, ZSO, ZSC, Ts)
+                     BurstAlarm, BurstAutoIsolate, ZSO, ZSC, Ts, NetLoad, ValveEn, NormalOpen, DmaEn, DmaInlet)
 % MF_VALVE_MAILBOX - Network program, valve part (NetworkController.m):
 %   1. command mailbox, evaluated against the state at the end of the last scan
 %      (= applyCommand between two scans): operator setValve, SPECTRAL remoteValve
 %      (Mode 4 OperatorApproved / Mode 5 ClosedLoop), confirmRemote, rollbackRemote;
 %   2. Mode 5 revert timers;  3. local burst auto-isolation;
 %   4. valve travel supervision and the gap between moves;  5. ClosedLoopActive.
+%   Fixed sizes: 24 valve slots, 8 DMA slots. The loaded network says which slots
+%   are in use (ValveEn, DmaEn), each valve's normal position and each DMA's inlet
+%   valve (DmaInlet). NetLoad (loadNetwork) restarts the valves at their normal
+%   position, like NetworkController.configure; the revert counter is kept.
 %   Body of the 'Valve command mailbox' MATLAB Function block in WaterPLC.slx.
 %   MbCmd: 0 none, 1 setValve (HMI), 2 remoteValve, 3 confirmRemote, 4 rollbackRemote
+%   MbValve: valve slot 1..24 (0 or an unused slot = unknown valve)
 %   MbMode: 4 OperatorApproved, 5 ClosedLoop (anything else = bad mode)
 %   CmdSource: 0 NORMAL 1 HMI 4 OperatorApproved 5 ClosedLoop 6 ClosedLoopConfirmed
 %              7 REVERTED 8 ROLLBACK 9 LOCAL-PROTECT
@@ -16,33 +21,42 @@ function [ValveOut, CmdSource, RevertPending, ClosedLoopActive, RevertCount, Val
 %             5 valve fault 6 another valve is moving 7 not in Mode 5 envelope
 %             8 Mode 5 limit reached 9 nothing to confirm / roll back
 %#codegen
-NORMAL_OPEN = [true true true true true false];
+NV = 24; ND = 8;
 T_REVERT = 900; T_TRAVEL = 60; T_GAP = 5; MAX_CL = 2;
+normalOpen = NormalOpen ~= 0;  inUse = ValveEn ~= 0;
 
 persistent cmd src prevCmd pending etRevert etTravel fault moving etGap gapQ clActive revertCount reason
 if isempty(cmd)
-    cmd = NORMAL_OPEN; src = zeros(1, 6); prevCmd = NORMAL_OPEN; pending = false(1, 6);
-    etRevert = zeros(1, 6); etTravel = zeros(1, 6); fault = false(1, 6); moving = false(1, 6);
-    etGap = T_GAP; gapQ = true; clActive = 0; revertCount = 0; reason = 0;
+    revertCount = 0; reason = 0;
+    cmd = normalOpen; src = zeros(1, NV); prevCmd = normalOpen; pending = false(1, NV);
+    etRevert = zeros(1, NV); etTravel = zeros(1, NV); fault = false(1, NV); moving = false(1, NV);
+    etGap = T_GAP; gapQ = true; clActive = 0;
+end
+if NetLoad                                   % a new network: restart (NetworkController.configure)
+    cmd = normalOpen; src = zeros(1, NV); prevCmd = normalOpen; pending = false(1, NV);
+    etRevert = zeros(1, NV); etTravel = zeros(1, NV); fault = false(1, NV); moving = false(1, NV);
+    etGap = T_GAP; gapQ = true; clActive = 0;
 end
 pendingMove = false;
 
 % ---- alarm reset (HMI, before the scan) ------------------------------------------
 if Reset
-    for k = 1:6, fault(k) = false; etTravel(k) = 0; end
+    for k = 1:NV, fault(k) = false; etTravel(k) = 0; end
 end
 
 % ---- 1. command mailbox ---------------------------------------------------------
 MbAck = MbCmd >= 1 && MbCmd <= 4;
 if MbAck
     k = MbValve; r = 0;
+    known = k >= 1 && k <= NV && k == floor(k);
+    if known, known = inUse(k); end
     anyMoving = false;
-    for j = 1:6
+    for j = 1:NV
         if moving(j) && ~fault(j), anyMoving = true; end
     end
     busy = anyMoving || ~gapQ;
     if MbCmd == 1                                             % operator (local HMI)
-        if k < 1 || k > 6, r = 1;
+        if ~known, r = 1;
         elseif fault(k), r = 5;
         elseif busy, r = 6;
         else
@@ -52,14 +66,14 @@ if MbAck
         end
     elseif MbCmd == 2                                         % SPECTRAL Mode 4 / Mode 5
         v = MbValue ~= 0;
-        if k < 1 || k > 6, r = 1;
+        if ~known, r = 1;
         elseif ~AuthRemote(k), r = 2;
         elseif ~LinkAlivePrev, r = 3;
         elseif MbMode ~= 4 && MbMode ~= 5, r = 4;
         elseif fault(k), r = 5;
         elseif busy, r = 6;
         elseif MbMode == 5 && ~AllowCL(k), r = 7;
-        elseif MbMode == 5 && v ~= NORMAL_OPEN(k) && clActive >= MAX_CL, r = 8;
+        elseif MbMode == 5 && v ~= normalOpen(k) && clActive >= MAX_CL, r = 8;
         else
             prevCmd(k) = cmd(k);
             if cmd(k) ~= v, pendingMove = true; end
@@ -68,13 +82,13 @@ if MbAck
             etRevert(k) = 0;
         end
     elseif MbCmd == 3                                         % confirm a Mode 5 action
-        if k < 1 || k > 6, r = 9;
+        if ~known, r = 9;
         elseif ~pending(k), r = 9;
         else
             pending(k) = false; src(k) = 6;
         end
     else                                                      % roll back a remote action
-        if k < 1 || k > 6, r = 9;
+        if ~known, r = 9;
         elseif src(k) < 4 || src(k) > 6, r = 9;
         elseif busy, r = 6;
         else
@@ -87,7 +101,7 @@ if MbAck
 end
 
 % ---- 2. Mode 5 revert timers -------------------------------------------------------
-for k = 1:6
+for k = 1:NV
     [etRevert(k), q] = ton(etRevert(k), pending(k), T_REVERT, Ts);
     if q
         cmd(k) = prevCmd(k); src(k) = 7; pending(k) = false;
@@ -96,16 +110,19 @@ for k = 1:6
 end
 
 % ---- 3. local burst auto-isolation (off by default) -------------------------------
-for i = 1:3
-    if BurstAlarm(i) && BurstAutoIsolate(i) && cmd(i)
-        cmd(i) = false; src(i) = 9; pending(i) = false;
+for i = 1:ND
+    k = DmaInlet(i);
+    if DmaEn(i) ~= 0 && k >= 1 && k <= NV && k == floor(k)
+        if BurstAlarm(i) && BurstAutoIsolate(i) && cmd(k)
+            cmd(k) = false; src(k) = 9; pending(k) = false;
+        end
     end
 end
 
 % ---- 4. valve travel supervision ---------------------------------------------------
 anyMoving = false;
-for k = 1:6
-    moving(k) = ~((cmd(k) && ZSO(k)) || (~cmd(k) && ZSC(k)));
+for k = 1:NV
+    moving(k) = inUse(k) && ~((cmd(k) && ZSO(k)) || (~cmd(k) && ZSC(k)));   % unused slots never move
     [etTravel(k), q] = ton(etTravel(k), moving(k) && ~fault(k), T_TRAVEL, Ts);
     if q, fault(k) = true; end
     if moving(k) && ~fault(k), anyMoving = true; end
@@ -115,8 +132,8 @@ end
 
 % ---- 5. outputs --------------------------------------------------------------------
 clActive = 0;
-for k = 1:6
-    if (src(k) == 5 || src(k) == 6) && cmd(k) ~= NORMAL_OPEN(k), clActive = clActive + 1; end
+for k = 1:NV
+    if (src(k) == 5 || src(k) == 6) && cmd(k) ~= normalOpen(k), clActive = clActive + 1; end
 end
 ValveOut = cmd; CmdSource = src; RevertPending = pending; ClosedLoopActive = clActive;
 RevertCount = revertCount; ValveFault = fault; MbReason = reason;

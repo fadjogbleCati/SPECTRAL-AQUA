@@ -5,7 +5,10 @@ function ok = test_water_generated_st(minutes)
 % MATLAB classes (scripted night, compressed, and the randomized fuzz) and runs
 % the ST in st_check.py (a small IEC 61131-3 interpreter, needs Python 3).
 %
-%   test_water_generated_st        % 30 min of each scenario = 2 x 18000 scans (~4 min)
+% The third scenario loads a new network every 8 minutes (8 DMAs / 24 valves, five
+% DMAs, two DMAs, the default; water_test_topologies).
+%
+%   test_water_generated_st        % 30 min of each scenario = 3 x 18000 scans (~6 min)
 arguments
     minutes (1,1) double = 30
 end
@@ -16,7 +19,9 @@ if ~isfolder(tmp), mkdir(tmp); end
 files = generate_water_st(0.1, 'generic', fullfile(tmp, 'st'));
 st = fullfile(here, files{1});
 if ~isfile(st), st = files{1}; end
-scs = {'fuzz', record_water_fuzz(minutes / 60, 0.1, 2); 'night', record_water_scenario(minutes / 60, 0.1)};
+n = water_test_topologies();
+scs = {'fuzz', record_water_fuzz(minutes / 60, 0.1, 2); 'night', record_water_scenario(minutes / 60, 0.1); ...
+       'loads', record_water_fuzz(minutes / 60, 0.1, 4, {n.max, n.five, n.min, n.default}, 8 / 60)};
 ok = true;
 for r = 1:size(scs, 1)
     d = fullfile(tmp, scs{r, 1});  if ~isfolder(d), mkdir(d); end

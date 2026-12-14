@@ -58,8 +58,9 @@ and loads it into the PLC; nobody edits a file.
   written into every DAF run manifest, so data and models say which network they come from.
 - **History:** the gateway keeps every loaded version in `data/network/network-v<NNNN>.json`
   (`GET /api/network/history`, `POST /api/network/apply`), and the page restores any of them.
-- **Fixed in phase 1:** the Simulink model and the generated ST still have the three-DMA layout (see
-  `../plc-simulink/README.md`). The MATLAB soft-PLC runs any topology.
+- **Simulink and the generated ST:** sized for the maximum (8 DMA slots, 24 valve slots). A topology
+  is loaded by setting inputs, not by changing code, and the equivalence tests run on several
+  networks, including loads during the run (see `../plc-simulink/README.md`).
 
 ## Files
 
@@ -243,8 +244,6 @@ Checked live on 14 Dec 2026 (PLC, gateway and HMI together):
 
 ## Not done yet
 
-- **Phase 2 of the configurable network:** the Simulink model and the generated ST with fixed maximum
-  sizes (8 DMAs, 24 valves, enable flags), then the equivalence tests on several topologies.
 
 - An OpenPLC Modbus wrapper around the generated `PLC_Main`. (The Simulink model, both equivalence
   tests and the PLC Coder ST for all four programs are done: see `../plc-simulink/README.md`.)

@@ -6,6 +6,10 @@ function [pulse, reason] = water_command(plc, c, pulse, reason)
 reasonCode = containers.Map({'', 'unknown valve', 'authority LOCAL', 'SPECTRAL link not alive', 'bad mode', 'valve fault', ...
     'another valve is moving', 'valve not in the Mode 5 envelope', 'Mode 5 limit reached', 'nothing to confirm', ...
     'no remote action to roll back'}, {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 9});
+if string(c.cmd) == "loadNetwork"           % c.T: a parsed topology (water_topology_parse)
+    plc.configureNetwork(c.T);  pulse.NetLoad = 1;
+    return
+end
 ok = plc.applyCommand(c);
 switch string(c.cmd)
     case "resetAlarms", pulse.Reset = 1;

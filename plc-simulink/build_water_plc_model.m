@@ -119,7 +119,8 @@ switch key
     case 'S', t = sprintf(['FB_PumpStation = PumpStationController.m (scan). S1 tank / clear-well bands and protections,\n' ...
             'S2 dead-head, S3 duty/standby pumps (same block as the intake). QualityOK comes from FB_Quality this scan.']);
     otherwise, t = sprintf(['FB_Network = NetworkController.m (scan). S1 SPECTRAL link, S2 DMA supervision (low pressure,\n' ...
-            'burst against a flow baseline, minimum night flow), S3 valve command mailbox (Mode 4 / Mode 5 write path).']);
+            'burst against a flow baseline, minimum night flow), S3 valve command mailbox (Mode 4 / Mode 5 write path).\n' ...
+            'Sized for 8 DMA and 24 valve slots; the loaded network comes in as DmaEn, ValveEn, NormalOpen, DmaInlet.']);
 end
 end
 
@@ -255,10 +256,13 @@ G(s, 'AUTO', CMP(s, 'Mode = AUTO', '==', '1', F(s, 'QMode')));
 G(s, 'MANUAL', CMP(s, 'Mode = MANUAL', '==', '2', F(s, 'QMode')));
 pin = LOGIC(s, 'AND plant 0..5', 'AND', {CMP(s, 'plant Cl >= 0', '>=', '0', F(s, 'ClPlant')), CMP(s, 'plant Cl <= 5', '<=', '5', F(s, 'ClPlant'))});
 [q1, ~] = SRL(s, 'SR plant analyzer', LOGIC(s, 'NOT plant ok', 'NOT', {pin}), F(s, 'Reset'));
+G(s, 'DmaEnB', CMP(s, 'DMA slot in use', '~=', '0', F(s, 'DmaEn')));
+G(s, 'NetLoadB', CMP(s, 'loadNetwork', '~=', '0', F(s, 'NetLoad')));
 din = LOGIC(s, 'AND DMA 0..5', 'AND', {CMP(s, 'DMA Cl >= 0', '>=', '0', F(s, 'ClDma')), CMP(s, 'DMA Cl <= 5', '<=', '5', F(s, 'ClDma'))});
-[q2, ~] = SRL(s, 'SR DMA analyzers [3]', LOGIC(s, 'NOT DMA ok', 'NOT', {din}), F(s, 'Reset'));
+[q2, ~] = SRL(s, 'SR DMA analyzers [8]', LOGIC(s, 'AND DMA not ok', 'AND', {F(s, 'DmaEnB'), LOGIC(s, 'NOT DMA ok', 'NOT', {din})}), ...
+    LOGIC(s, 'OR reset or new network', 'OR', {F(s, 'Reset'), F(s, 'NetLoadB')}));
 G(s, 'AnPlant', q1);  G(s, 'AnDma', q2);
-G(s, 'Analyzer', CAT(s, 'analyzers [4]', {q1, q2}));
+G(s, 'Analyzer', CAT(s, 'analyzers [1 + 8]', {q1, q2}));
 CONST(s, 'false', '0');  CONST(s, 'PT 10 s', '10');
 [fp, ~] = TON(s, 'TON flow proving', CMP(s, 'flow > 5', '>', '5', F(s, 'PumpFlow')), 'PT 10 s/1', 'false/1');
 G(s, 'FlowProven', fp);
@@ -304,16 +308,22 @@ finish(s, 'S3 QualityOK: filtered water turbidity > 1 NTU for 60 s withdraws the
 
 s = [fb '/S4 DMA quality alarms'];  SUB(s);
 CONST(s, 'false', '0');  CONST(s, 'PT 300 s', '300');
-aok = LOGIC(s, 'NOT analyzer', 'NOT', {F(s, 'AnDma')});
-latch = @(nm, set, clr) SRL(s, ['SR ' nm], TON(s, ['TON ' nm ' 300 s'], set, 'PT 300 s/1', 'false/1'), clr);
+aok = LOGIC(s, 'AND in use, analyzer ok', 'AND', {F(s, 'DmaEnB'), LOGIC(s, 'NOT analyzer', 'NOT', {F(s, 'AnDma')})});
+en = F(s, 'DmaEnB');  nl = F(s, 'NetLoadB');
+% a new network restarts the timers and clears the latches (QualityController.configure)
+latch = @(nm, set, clr) SRL(s, ['SR ' nm], TON(s, ['TON ' nm ' 300 s'], set, 'PT 300 s/1', nl), ...
+    LOGIC(s, ['OR ' nm ' cleared'], 'OR', {clr, nl}));
 G(s, 'ClLow', latch('Cl low', LOGIC(s, 'AND Cl < 0.2', 'AND', {aok, CMP(s, 'Cl < 0.2', '<', '0.2', F(s, 'ClDma'))}), ...
     CMP(s, 'Cl > 0.25', '>', '0.2 + 0.05', F(s, 'ClDma'))));
 G(s, 'ClHigh', latch('Cl high', LOGIC(s, 'AND Cl > 2', 'AND', {aok, CMP(s, 'Cl > 2', '>', '2.0', F(s, 'ClDma'))}), ...
     CMP(s, 'Cl < 1.9', '<', '2.0 - 0.1', F(s, 'ClDma'))));
-G(s, 'DmaTurb', latch('turbidity', CMP(s, 'turb > 1', '>', '1.0', F(s, 'TurbDma')), CMP(s, 'turb < 0.8', '<', '0.8 * 1.0', F(s, 'TurbDma'))));
-G(s, 'Ph', latch('pH', LOGIC(s, 'OR pH out', 'OR', {CMP(s, 'pH < 6.5', '<', '6.5', F(s, 'PhDma')), CMP(s, 'pH > 8.5', '>', '8.5', F(s, 'PhDma'))}), ...
+G(s, 'DmaTurb', latch('turbidity', LOGIC(s, 'AND turb > 1', 'AND', {en, CMP(s, 'turb > 1', '>', '1.0', F(s, 'TurbDma'))}), ...
+    CMP(s, 'turb < 0.8', '<', '0.8 * 1.0', F(s, 'TurbDma'))));
+G(s, 'Ph', latch('pH', LOGIC(s, 'AND pH out', 'AND', {en, LOGIC(s, 'OR pH out', 'OR', {CMP(s, 'pH < 6.5', '<', '6.5', F(s, 'PhDma')), ...
+    CMP(s, 'pH > 8.5', '>', '8.5', F(s, 'PhDma'))})}), ...
     LOGIC(s, 'AND pH back', 'AND', {CMP(s, 'pH > 6.6', '>', '6.5 + 0.1', F(s, 'PhDma')), CMP(s, 'pH < 8.4', '<', '8.5 - 0.1', F(s, 'PhDma'))})));
-finish(s, 'S4 DMA quality alarms (vectors = DMA1..3): chlorine low / high, turbidity, pH; 300 s on-delay, self-clearing with hysteresis');
+finish(s, sprintf(['S4 DMA quality alarms (vectors = DMA slots 1..8, unused slots never alarm): chlorine low / high,\n' ...
+    'turbidity, pH; 300 s on-delay, self-clearing with hysteresis; loadNetwork restarts them']));
 
 layout(fb, {'S1 Analyzers and flow', 'S2 Dosing PI', 'S3 QualityOK permit', 'S4 DMA quality alarms'});
 tags = struct('DoseMgL', 'Dose', 'QualityOK', 'QualityOK', 'DoseFlowProven', 'FlowProven', 'Trim', 'Trim', ...
@@ -378,65 +388,72 @@ s = [fb '/S2 DMA supervision'];  SUB(s);
 CONST(s, 'false', '0');  CONST(s, 'true', '1');  CONST(s, 'zero', '0');
 CONST(s, 'PT 600 s', '600');  CONST(s, 'PT 60 s', '60');  CONST(s, 'PT 30 s', '30');
 p = F(s, 'DmaPressBar');  q = F(s, 'DmaFlow');
+en = CMP(s, 'DMA slot in use', '~=', '0', F(s, 'DmaEn'));
+nl = CMP(s, 'loadNetwork', '~=', '0', F(s, 'NetLoad'));
+G(s, 'NetLoadB', nl);
+rnl = LOGIC(s, 'OR reset or new network', 'OR', {F(s, 'Reset'), nl});
 inr = LOGIC(s, 'AND PT in range', 'AND', {CMP(s, 'P >= -0.5', '>=', '-0.5', p), CMP(s, 'P <= 10.5', '<=', '10.5', p)});
-[ps, ~] = SRL(s, 'SR PT fault [3]', LOGIC(s, 'NOT in range', 'NOT', {inr}), F(s, 'Reset'));
+[ps, ~] = SRL(s, 'SR PT fault [8]', LOGIC(s, 'AND PT fault', 'AND', {en, LOGIC(s, 'NOT in range', 'NOT', {inr})}), rnl);
 G(s, 'PressureSensor', ps);
 pok = LOGIC(s, 'NOT PT fault', 'NOT', {ps});
-[armed, ~] = TON(s, 'TON burst armed 600 s', 'true/1', 'PT 600 s/1', 'false/1');
+[armed, ~] = TON(s, 'TON burst armed 600 s', 'true/1', 'PT 600 s/1', nl);   % armed again after a new network
 CONST(s, 'tau 900', '900');  CONST(s, 'tau 60', '60');  CONST(s, 'Ts', 'Ts');  CONST(s, 'one', '1');
 tau = SWITCH(s, 'armed?', 'tau 900/1', armed, 'tau 60/1');
 A(s, 'Ts div tau', 'simulink/Math Operations/Product', 'Inputs', '*/');  W(s, 'Ts/1', 'Ts div tau/1');  W(s, tau, 'Ts div tau/2');
 alpha = MINMAX(s, 'MIN 1', 'min', {'one/1', 'Ts div tau/1'});
-lc = LOGIC(s, 'AND low pressure', 'AND', {pok, REL(s, 'P < limit', '<', p, F(s, 'LowPressBar'))});
-[lq, ~] = TON(s, 'TON low pressure 60 s [3]', lc, 'PT 60 s/1', 'false/1');
+lc = LOGIC(s, 'AND low pressure', 'AND', {en, pok, REL(s, 'P < limit', '<', p, F(s, 'LowPressBar'))});
+[lq, ~] = TON(s, 'TON low pressure 60 s [8]', lc, 'PT 60 s/1', nl);
 CONST(s, '+0.3', '0.3');
-clr = LOGIC(s, 'OR low cleared', 'OR', {LOGIC(s, 'NOT P ok', 'NOT', {pok}), ...
+clr = LOGIC(s, 'OR low cleared', 'OR', {nl, LOGIC(s, 'NOT P ok', 'NOT', {pok}), ...
     REL(s, 'P > limit + 0.3', '>', p, SUMB(s, 'limit + 0.3', '++', {F(s, 'LowPressBar'), '+0.3/1'}))});
 [q1, ~] = SRL(s, 'SR low pressure', lq, clr);
 G(s, 'LowPressure', q1);
 % burst against a flow baseline (exponential average, frozen while a burst is being confirmed)
-bp = UD(s, 'z^-1 baseline', '0', '');  vp = UD(s, 'z^-1 baseline valid', '0', '');
+bp = UDR(s, 'z^-1 baseline', '0', nl);  vp = UDR(s, 'z^-1 baseline valid', '0', nl);
 init = LOGIC(s, 'AND first reading', 'AND', {LOGIC(s, 'NOT valid', 'NOT', {vp}), CMP(s, 'Q > 0', '>', '0', q)});
 b1 = SWITCH(s, 'first?', q, init, bp);
 v1 = LOGIC(s, 'OR valid', 'OR', {vp, init});
-W(s, v1, 'z^-1 baseline valid/1');
 CONST(s, 'margin 20', '20');
 thr = SUMB(s, '1.3 x base + 20', '++', {GAIN(s, 'x 1.3', '1.3', b1), 'margin 20/1'});
-bc = LOGIC(s, 'AND burst condition', 'AND', {armed, v1, REL(s, 'Q > threshold', '>', q, thr)});
-[btq, ~] = TON(s, 'TON burst 30 s [3]', bc, 'PT 30 s/1', F(s, 'Reset'));
-[bq, bqp] = SRL(s, 'SR burst', btq, F(s, 'Reset'));
+bc = LOGIC(s, 'AND burst condition', 'AND', {en, armed, v1, REL(s, 'Q > threshold', '>', q, thr)});
+[btq, ~] = TON(s, 'TON burst 30 s [8]', bc, 'PT 30 s/1', rnl);
+[bq, bqp] = SRL(s, 'SR burst', btq, rnl);
 G(s, 'Burst', bq);
 upd = LOGIC(s, 'AND track', 'AND', {v1, LOGIC(s, 'OR not confirming', 'OR', {LOGIC(s, 'NOT burst cond', 'NOT', {bc}), bqp})});
 A(s, '(Q - base) x alpha', 'simulink/Math Operations/Product', 'Inputs', '2');
 W(s, SUMB(s, 'Q - base', '+-', {q, b1}), '(Q - base) x alpha/1');  W(s, alpha, '(Q - base) x alpha/2');
 b2 = SWITCH(s, 'track?', SUMB(s, 'base + step', '++', {b1, '(Q - base) x alpha/1'}), upd, b1);
 W(s, b2, 'z^-1 baseline/1');
+W(s, v1, 'z^-1 baseline valid/1');
 % minimum night flow, averaged over 02:00-04:00, evaluated when the window ends
 inw = LOGIC(s, 'AND 02-04 h', 'AND', {CMP(s, 'hour >= 2', '>=', '2', F(s, 'Hour')), CMP(s, 'hour < 4', '<', '4', F(s, 'Hour'))});
-ipv = UD(s, 'z^-1 in window', '0', inw);
-sp = UD(s, 'z^-1 window s', '0', '');  ap = UD(s, 'z^-1 window m3', '0', '');  lp = UD(s, 'z^-1 MNF last', '-1', '');
+ipv = UDR(s, 'z^-1 in window', '0', nl);  W(s, inw, 'z^-1 in window/1');
+sp = UDR(s, 'z^-1 window s', '0', nl);  ap = UDR(s, 'z^-1 window m3', '0', nl);  lp = UDR(s, 'z^-1 MNF last', '-1', nl);
 ev = LOGIC(s, 'AND window ended', 'AND', {LOGIC(s, 'NOT in window', 'NOT', {inw}), ipv, CMP(s, 'seconds > 0', '>', '0', sp)});
 W(s, SWITCH(s, 'acc?', SUMB(s, 'acc + Q dt', '++', {ap, GAIN(s, 'x dt', 'Ts', q)}), inw, SWITCH(s, 'clear acc?', 'zero/1', ev, ap)), 'z^-1 window m3/1');
 W(s, SWITCH(s, 'count?', SUMB(s, 's + dt', '++', {sp, 'Ts/1'}), inw, SWITCH(s, 'clear s?', 'zero/1', ev, sp)), 'z^-1 window s/1');
 A(s, 'average', 'simulink/Math Operations/Product', 'Inputs', '*/');  W(s, ap, 'average/1');  W(s, sp, 'average/2');
 last = SWITCH(s, 'window end?', 'average/1', ev, lp);
 W(s, last, 'z^-1 MNF last/1');
-G(s, 'MnfLast', last);
-[q2, ~] = SRL(s, 'SR night flow', LOGIC(s, 'AND MNF > limit', 'AND', {ev, REL(s, 'MNF > limit', '>', last, F(s, 'MnfLimit'))}), F(s, 'Reset'));
+CONST(s, 'no night', '-1');
+G(s, 'MnfLast', SWITCH(s, 'slot in use?', last, en, 'no night/1'));
+[q2, ~] = SRL(s, 'SR night flow', LOGIC(s, 'AND MNF > limit', 'AND', {en, ev, REL(s, 'MNF > limit', '>', last, F(s, 'MnfLimit'))}), rnl);
 G(s, 'NightFlow', q2);
-finish(s, sprintf(['S2 DMA supervision (vectors = DMA1..3): PT plausibility, low pressure 60 s, burst = Q > 1.3 x baseline + 20 m3/h\n' ...
-    'for 30 s (armed 10 min after start-up), minimum night flow 02:00-04:00 against its limit']));
+finish(s, sprintf(['S2 DMA supervision (vectors = DMA slots 1..8, unused slots never alarm): PT plausibility, low pressure 60 s,\n' ...
+    'burst = Q > 1.3 x baseline + 20 m3/h for 30 s (armed 10 min after start-up or a new network),\n' ...
+    'minimum night flow 02:00-04:00 against its limit. loadNetwork (NetLoad) restarts timers, latches and averages']));
 
 s = [fb '/S3 Valve command mailbox'];  SUB(s);
 CONST(s, 'Ts', 'Ts');
 mb = MFB(s, 'Valve command mailbox', 'mf_valve_mailbox.m', ...
     {F(s, 'MbCmd'), F(s, 'MbValve'), F(s, 'MbValue'), F(s, 'MbMode'), F(s, 'AuthRemote'), F(s, 'AllowCL'), ...
      F(s, 'LinkAlivePrev'), F(s, 'Reset'), F(s, 'Burst'), F(s, 'BurstAutoIsolate'), F(s, 'ValveOpenLS'), ...
-     F(s, 'ValveClosedLS'), 'Ts/1'});
+     F(s, 'ValveClosedLS'), 'Ts/1', F(s, 'NetLoadB'), F(s, 'ValveEn'), F(s, 'NormalOpen'), F(s, 'DmaEn'), F(s, 'DmaInlet')});
 names = {'ValveOut','CmdSource','RevertPending','ClosedLoopActive','RevertCount','ValveFault','MbAck','MbReason'};
 for i = 1:numel(names), G(s, names{i}, mb{i}); end
-finish(s, sprintf(['S3 Valves (MATLAB Function -> ST FUNCTION_BLOCK): operator / SPECTRAL mailbox with the Mode 4 / Mode 5 checks\n' ...
-    '(authority, link, envelope, max 2, one move at a time), 15 min Mode 5 revert, burst auto-isolation, travel supervision']));
+finish(s, sprintf(['S3 Valves (MATLAB Function -> ST FUNCTION_BLOCK), 24 valve slots: operator / SPECTRAL mailbox with the\n' ...
+    'Mode 4 / Mode 5 checks (authority, link, envelope, max 2, one move at a time), 15 min Mode 5 revert, burst\n' ...
+    'auto-isolation of each DMA''s inlet (DmaInlet), travel supervision; loadNetwork restarts at the normal positions']));
 
 layout(fb, {'S1 SPECTRAL link', 'S2 DMA supervision', 'S3 Valve command mailbox'});
 tags = struct('ValveOut', 'ValveOut', 'CmdSource', 'CmdSource', 'RevertPending', 'RevertPending', ...
@@ -664,6 +681,14 @@ function o = REL(sys, name, op, a, b)
 A(sys, name, 'simulink/Logic and Bit Operations/Relational Operator', 'Operator', op);
 W(sys, a, [name '/1']);  W(sys, b, [name '/2']);
 o = [name '/1'];
+end
+
+function o = UDR(sys, name, ic, rSrc)
+% unit delay whose value reads as its initial value ic in a scan where rSrc is TRUE
+% (state restarted before the scan, e.g. by loadNetwork); its input is wired later
+u = UD(sys, name, ic, '');
+CONST(sys, [name ' ic'], ic);
+o = SWITCH(sys, [name ' restart?'], [name ' ic/1'], rSrc, u);
 end
 
 function o = UD(sys, name, ic, src)
