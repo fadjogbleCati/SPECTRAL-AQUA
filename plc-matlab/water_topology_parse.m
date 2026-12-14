@@ -10,7 +10,7 @@ function T = water_topology_parse(t)
 if ischar(t) || isstring(t), t = jsondecode(char(t)); end
 need(isstruct(t) && isfield(t, 'schema') && string(t.schema) == "water-network/1", ...
     'schema must be "water-network/1"');
-dmas = cells(field(t, 'dmas')); valves = cells(field(t, 'valves')); segs = cells(field(t, 'segments'));
+dmas = cells(field(t, 'dmas')); valves = cells(field(t, 'valves')); segs = cells(field(t, 'segments', []));   % a network may have no segments
 m = numel(dmas); nv = numel(valves); ns = numel(segs);
 need(m >= 2 && m <= 8, 'a network needs 2 to 8 DMAs');
 need(nv >= 2 && nv <= 24, 'a network needs 2 to 24 valves');

@@ -7,6 +7,10 @@ function ok = test_water_simulink_equivalence(hours, rebuild)
 %           SPECTRAL Mode 4 / Mode 5 write path, ...)
 %   fuzz  - record_water_fuzz: open loop, every input driven across every
 %           threshold, random valid and invalid commands
+% The model is sized for 8 DMAs and 24 valves; the network is an input. So the
+% night also runs on a five-DMA network, and a second fuzz run loads a new
+% network every hour for 24 h (mostly the 8 DMA / 24 valve maximum, also five DMAs,
+% two DMAs and the default), with noise on the unused slots (water_test_topologies).
 % Each is simulated through WaterPLC.slx with the recorded inputs and all
 % outputs are compared scan by scan (logic exact, analog 1e-9). An output that
 % never changes in either scenario is listed as not exercised.
@@ -22,7 +26,10 @@ cd(here);
 mdl = 'WaterPLC';
 if rebuild || ~isfile(fullfile(here, [mdl '.slx'])), build_water_plc_model(1); end
 fprintf('Recording the reference scenarios from the MATLAB classes...\n');
-scs = {'night', record_water_scenario(hours, 1); 'fuzz', record_water_fuzz(12, 1, 1)};
+n = water_test_topologies();
+scs = {'night', record_water_scenario(hours, 1); 'night, five DMAs', record_water_scenario(hours, 1, n.five); ...
+       'fuzz', record_water_fuzz(12, 1, 1); ...
+       'fuzz, network loads', record_water_fuzz(24, 1, 3, {n.max, n.five, n.max, n.min, n.max, n.default}, 1)};
 load_system(mdl);
 ok = true;  changed = zeros(1, size(scs{1, 2}.Y, 2));
 for r = 1:size(scs, 1)
@@ -63,7 +70,7 @@ end
 if any(changed == 0)
     fprintf('Not exercised: %s\n', strjoin(sc.yNames(changed == 0), ', '));
 end
-if ok, fprintf('\nRESULT: EQUIVALENT on both scenarios\n'); else, fprintf('\nRESULT: NOT EQUIVALENT\n'); end
+if ok, fprintf('\nRESULT: EQUIVALENT on all scenarios\n'); else, fprintf('\nRESULT: NOT EQUIVALENT\n'); end
 end
 
 function v = timeFirst(v, n)

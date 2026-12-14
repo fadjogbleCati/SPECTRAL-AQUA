@@ -21,7 +21,7 @@ The SPECTRAL write path is enforced at the PLC: Mode 4 (operator-approved) and M
 | Folder | What it is |
 |---|---|
 | `plc-matlab/` | MATLAB soft-PLC: treatment, quality, pump station and network programs, the simulated plant, a 100 ms runtime and tests. See its README. |
-| `plc-simulink/` | The same four programs as Simulink PLC block diagrams, plus equivalence tests against the MATLAB classes and the Structured Text that Simulink PLC Coder generates from them (checked scan by scan) |
+| `plc-simulink/` | The same four programs as Simulink PLC block diagrams, sized for up to 8 DMAs and 24 valves (the network is an input), plus equivalence tests against the MATLAB classes on several networks and the Structured Text that Simulink PLC Coder generates from them (checked scan by scan) |
 | `backend/WaterGateway/` | .NET 10 gateway: PLC link, REST / SignalR, SPECTRAL endpoint, DAF Parquet recorder (`DafRecorder.cs`, see `docs/DAF-PARQUET-LAKE.md`) |
 | `frontend/` | React HMI built on the SPECTRAL theme: schematic, treatment, logic FBD with drill-down, valves, DAF signals, network setup |
 | `model-template/` | Template for data scientists. It covers how to train a model on the DAF Parquet data, export it to ONNX against the SPECTRAL sidecar contract, and validate it before it is registered. |

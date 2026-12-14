@@ -18,6 +18,7 @@ Exit code 0 = all identical. (The irrigation 'program' mode for its OpenPLC
 wrapper is kept below but not used for the water PLC.)
 """
 import json
+import keyword
 import os
 import math
 import re
@@ -69,8 +70,9 @@ class CaseStop:
 
 
 class Parser:
-    def __init__(self, toks, instances=None, conv=None):
+    def __init__(self, toks, instances=None, conv=None, inout=None):
         self.t, self.i = toks, 0
+        self.inout = inout or {}             # FB type -> its VAR_IN_OUT names
         self.inst = instances or {}          # instance name -> FB type
         self.conv = conv if conv is not None else set()
 
@@ -155,13 +157,20 @@ class Parser:
                 self.take()
                 args = []
                 if not self.at(")"):
-                    args.append(self.expr())
+                    args.append(self.arg())
                     while self.at(","):
-                        self.take(); args.append(self.expr())
+                        self.take(); args.append(self.arg())
                 self.take(")")
                 return f"{self.func(v)}({', '.join(args)})"
             return self.ref(v)
         raise SyntaxError(f"unexpected {v}")
+
+    def arg(self):
+        # formal call argument (IEC 61131-3 'name := value', e.g. rt_floord(u := x))
+        if self.peek()[0] == "id" and self.peek(1) == ("op", ":="):
+            name = self.take()[1]; self.take()
+            return f"{name}={self.expr()}"
+        return self.expr()
 
     def ref(self, name):
         e = name
@@ -234,14 +243,17 @@ class Parser:
             raise SyntaxError(f"statement cannot start with {name}")
         if self.at("(") and name in self.inst:          # FB call with named inputs
             self.take()
-            out = []
+            out, back = [], []
             while not self.at(")"):
                 p = self.take()[1]; self.take(":=")
-                out.append(f"{ind}{name}[{p!r}] = _cp({self.expr()})")
+                e = self.expr()
+                out.append(f"{ind}{name}[{p!r}] = _cp({e})")
+                if p in self.inout.get(self.inst[name], ()):   # VAR_IN_OUT: written back to the caller's variable
+                    back.append(f"{ind}{e} = _cp({name}[{p!r}])")
                 if self.at(","):
                     self.take()
             self.take(")"); self.semi()
-            return out + [f"{ind}_pou_{self.inst[name]}({name})"]
+            return out + [f"{ind}_pou_{self.inst[name]}({name})"] + back
         lhs = self.ref(name)
         self.take(":=")
         rhs = self.expr()
@@ -296,7 +308,7 @@ DEFAULT = {"BOOL": False, "LREAL": 0.0, "REAL": 0.0}
 def parse_vars(block):
     """name -> dict(sec, typ, dims, init, at)."""
     vars_ = {}
-    for sec, body in re.findall(r"(VAR_INPUT|VAR_OUTPUT|VAR_TEMP|VAR)\b(.*?)END_VAR", block, flags=re.S):
+    for sec, body in re.findall(r"(VAR_INPUT|VAR_OUTPUT|VAR_IN_OUT|VAR_TEMP|VAR)\b(.*?)END_VAR", block, flags=re.S):
         for line in strip_comments(body).split(";"):
             line = line.strip()
             if not line:
@@ -315,6 +327,9 @@ class Project:
     def __init__(self, st_text):
         st_text = strip_comments(st_text)
         st_text = re.sub(r"CONFIGURATION.*?END_CONFIGURATION", "", st_text, flags=re.S)
+        # ST identifiers that are Python keywords (PLC Coder names a TON input 'in'): rename
+        pykw = sorted(k for k in keyword.kwlist if k.islower())
+        st_text = re.sub(r"\b(" + "|".join(pykw) + r")\b", r"\1_", st_text)
         self.pous = {}
         for kind, name, ret, body in re.findall(
                 r"\b(FUNCTION_BLOCK|PROGRAM|FUNCTION)\s+(\w+)\s*(?::\s*(\w+))?(.*?)END_\1\b", st_text, flags=re.S):
@@ -327,9 +342,12 @@ class Project:
             body = p["body"]
             ends = list(re.finditer(r"END_VAR", body))
             p["vars"] = parse_vars(body[:ends[-1].end()] if ends else "")
-            code = body[ends[-1].end():] if ends else body
+            p["code"] = body[ends[-1].end():] if ends else body
+        # VAR_IN_OUT parameters of each FB: the caller copies them back after the call
+        inout = {n: {v for v, d in p["vars"].items() if d["sec"] == "VAR_IN_OUT"} for n, p in self.pous.items()}
+        for name, p in self.pous.items():
             inst = {n: v["typ"] for n, v in p["vars"].items() if v["typ"] in self.pous}
-            parser = Parser(tokenize(code), inst, conv)
+            parser = Parser(tokenize(p["code"]), inst, conv, inout)
             lines = parser.stmts("    ", (EOF_[1],))
             srcs.append(self.emit(name, p, lines))
         for s, d in conv:

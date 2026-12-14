@@ -1,4 +1,4 @@
-function sc = record_water_fuzz(hours, dt, seed)
+function sc = record_water_fuzz(hours, dt, seed, nets, period)
 % RECORD_WATER_FUZZ - Open-loop randomized scenario for the equivalence test.
 % A realistic night (record_water_scenario) never reaches many protections,
 % so this one drives every field input of WaterPlc directly: each analog input
@@ -10,11 +10,19 @@ function sc = record_water_fuzz(hours, dt, seed)
 % every 2 h; and random HMI / SPECTRAL commands - valid and invalid - arrive
 % every few minutes. Same output format as record_water_scenario.
 %
-%   sc = record_water_fuzz(12, 1, 1)   % 12 h of 1 s scans, seed 1
+% Network topology: the first of `nets` from the start; with more than one, a
+% loadNetwork to the next one (cyclic) every `period` hours. Unused DMA and valve
+% slots get random field values too: the PLC must ignore them.
+%
+%   sc = record_water_fuzz(12, 1, 1)   % 12 h of 1 s scans, seed 1, default network
+%   n = water_test_topologies();
+%   sc = record_water_fuzz(12, 1, 3, {n.max, n.five, n.min, n.default}, 1.5)
 arguments
     hours (1,1) double = 12
     dt (1,1) double = 1
     seed (1,1) double = 1
+    nets cell = {}
+    period (1,1) double = inf
 end
 here = fileparts(mfilename('fullpath'));
 addpath(fullfile(fileparts(here), 'plc-matlab'));
@@ -22,6 +30,8 @@ rng(seed);
 io = water_io();
 plc = WaterPlc();
 T = plc.Treatment; S = plc.Station; N = plc.Network;
+if ~isempty(nets), plc.configureNetwork(nets{1}); end
+nLoad = 0;  loadEvery = round(period * 3600 / dt);
 N_ = round(hours * 3600 / dt);
 U = zeros(N_, sum(cell2mat(io.in(:,2))));  Y = zeros(N_, sum(cell2mat(io.out(:,3))));
 
@@ -42,14 +52,10 @@ for f = string(fieldnames(lv))'
     st.(f) = lv.(f)(randi(numel(lv.(f)), 1, w));
 end
 fault = struct('Intake', [false false], 'Pump', [false false], 'Coag', false, 'Blower', false, 'BwPump', false, ...
-    'Stuck', false(1, 6), 'EStop', false, 'PowerFail', false);
-pos = 100 * double(N.NormalOpen);    % valve positions [%]
+    'Stuck', false(1, io.maxValve), 'EStop', false, 'PowerFail', false);
+pos = 100 * double([N.NormalOpen, false(1, io.maxValve - numel(N.NormalOpen))]);   % valve positions [%]
 reason = 0;
-valves = [N.ValveId "V-X"];
-for v0 = N.ValveId           % start with every valve open to SPECTRAL (the commands change it)
-    plc.applyCommand(struct('cmd', "setAuthority", 'valve', v0, 'value', "REMOTE"));
-    plc.applyCommand(struct('cmd', "setClosedLoopAllowed", 'valve', v0, 'value', true));
-end
+openToSpectral();
 
 for k = 1:N_
     t = (k - 1) * dt;
@@ -66,6 +72,13 @@ for k = 1:N_
     end
     fault.EStop = xor(fault.EStop, rand < dt / (fault.EStop * 100 + ~fault.EStop * 9000));
     fault.PowerFail = xor(fault.PowerFail, rand < dt / (fault.PowerFail * 150 + ~fault.PowerFail * 9000));
+    pulse = water_no_pulse();
+    if numel(nets) > 1 && k > 1 && mod(k - 1, loadEvery) == 0       % loadNetwork: the next topology
+        nLoad = nLoad + 1;
+        [pulse, reason] = water_command(plc, struct('cmd', "loadNetwork", 'T', nets{mod(nLoad, numel(nets)) + 1}), pulse, reason);
+        openToSpectral();
+    end
+    nDma = N.NumDma;  nv = numel(N.ValveId);   % (m is used by randomCommand)
     in = st;
     in.IntakeRunning = T.Intake & ~fault.Intake;
     in.PumpRunning = S.Pump & ~fault.Pump;
@@ -76,25 +89,38 @@ for k = 1:N_
     in.BwPumpRunning = T.BwPump && ~fault.BwPump;
     in.EStop = fault.EStop;  in.PowerOK = ~fault.PowerFail;
     in.Hour = mod(t / 300, 24);
-    mv = ~fault.Stuck;
-    pos(mv) = pos(mv) + max(-100 / 30 * dt, min(100 / 30 * dt, 100 * double(N.ValveOut(mv)) - pos(mv)));
+    tgt = 100 * double(N.ValveOut);  mv = ~fault.Stuck(1:nv);
+    p = pos(1:nv);
+    p(mv) = p(mv) + max(-100 / 30 * dt, min(100 / 30 * dt, tgt(mv) - p(mv)));
+    pos(1:nv) = p;
+    pos(nv+1:end) = 100 * (rand(1, io.maxValve - nv) < 0.5);   % unused slots: noise
     in.ValveOpenLS = pos >= 98;  in.ValveClosedLS = pos <= 2;
     % ---- random commands (valid and invalid) -----------------------------------------
-    pulse = water_no_pulse();
-    if rand < dt / 45
+    if pulse.NetLoad == 0 && rand < dt / 45
         c = randomCommand();
         [pulse, reason] = water_command(plc, c, pulse, reason);
     end
-    U(k, :) = water_pack_inputs(io, in, plc, pulse);
-    plc.scan(in, dt);
+    U(k, :) = water_pack_inputs(io, in, plc, pulse);     % all slots, unused ones with noise
+    plc.scan(cut(in, nDma, nv), dt);                        % the PLC sees its network only
     Y(k, :) = water_pack_outputs(io, plc, double(pulse.MbCmd > 0), reason);
 end
 sc.t = (0:N_-1)' * dt;  sc.dt = dt;  sc.U = U;  sc.Y = Y;
 sc.ExternalInput = [sc.t U];
 ref = record_meta(io);
 sc.yNames = ref.yNames;  sc.analog = ref.analog;  sc.fb = ref.fb;
+sc.loads = nLoad;
+
+    function openToSpectral()
+        % every valve open to SPECTRAL (the random commands change it); after a
+        % loadNetwork the PLC has put them back to LOCAL
+        for v0 = N.ValveId
+            plc.applyCommand(struct('cmd', "setAuthority", 'valve', v0, 'value', "REMOTE"));
+            plc.applyCommand(struct('cmd', "setClosedLoopAllowed", 'valve', v0, 'value', true));
+        end
+    end
 
     function c = randomCommand()
+        valves = [N.ValveId "V-X"];
         v = valves(randi(numel(valves)));  m = ["AUTO" "MANUAL" "OFF"];  auth = ["LOCAL" "REMOTE"];
         r = rand;
         if r < 0.30          % SPECTRAL write path
@@ -110,8 +136,10 @@ sc.yNames = ref.yNames;  sc.analog = ref.analog;  sc.fb = ref.fb;
                 case 1, c = struct('cmd', "setValve", 'valve', v, 'value', rand < 0.6);
                 case 2, c = struct('cmd', "setAuthority", 'valve', v, 'value', auth(randi(2)));
                 case 3, c = struct('cmd', "setClosedLoopAllowed", 'valve', v, 'value', rand < 0.6);
-                case 4, c = struct('cmd', "setBurstAutoIsolate", 'dma', randi(3), 'value', rand < 0.5);
-                otherwise, c = struct('cmd', "setLowPressure", 'value', 1 + rand);
+                case 4, c = struct('cmd', "setBurstAutoIsolate", 'dma', randi(N.NumDma + 1), 'value', rand < 0.5);
+                otherwise
+                    if rand < 0.5, c = struct('cmd', "setLowPressure", 'value', 1 + rand);
+                    else, c = struct('cmd', "setMnfLimit", 'dma', randi(N.NumDma + 1), 'value', 5 + 40 * rand); end
             end
         elseif r < 0.62      % treatment works
             switch randi(8)
@@ -143,6 +171,12 @@ sc.yNames = ref.yNames;  sc.analog = ref.analog;  sc.fb = ref.fb;
             c = struct('cmd', "resetAlarms");
         end
     end
+end
+
+function in = cut(in, m, nv)
+% field inputs of the loaded network only (the first m DMA and nv valve slots)
+for f = ["ClDma" "TurbDma" "PhDma" "DmaFlow" "DmaPressBar"], in.(f) = in.(f)(1:m); end
+for f = ["ValveOpenLS" "ValveClosedLS"], in.(f) = in.(f)(1:nv); end
 end
 
 function m = record_meta(io)

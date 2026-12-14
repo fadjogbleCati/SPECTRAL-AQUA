@@ -17,6 +17,19 @@ t = water_default_topology(); t.name = "renamed"; t.version = 7;
 verifyEqual(tc, water_topology_parse(t).Hash, T.Hash);          % content only
 end
 
+function testNoSegments(tc)
+% a network may have no pipe segments (the HMI sends "segments": [])
+t = water_default_topology();
+t.valves = t.valves([1 2 3 6]); t.segments = [];
+T = water_topology_parse(jsonencode(t));
+verifyEmpty(tc, T.SegId);
+T2 = water_topology_parse(jsonencode(water_topology_echo(T)));
+verifyEqual(tc, T2.Hash, T.Hash);
+plant = WaterNetworkPlant(T); plc = WaterPlc(); plc.configureNetwork(T);
+for k = 1:60, in = plant.readInputs(); in.Hour = 3; plc.scan(in, 1); plant.step(plc.outputs(), 1, 3); end
+verifyEqual(tc, numel(plc.Network.ValveOut), 4);
+end
+
 function testRejected(tc)
 bad = {
     @(t) setfield(t, 'dmas', t.dmas(1)),                                 '2 to 8 DMAs'

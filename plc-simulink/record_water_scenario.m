@@ -1,4 +1,4 @@
-function sc = record_water_scenario(hours, dt)
+function sc = record_water_scenario(hours, dt, net)
 % RECORD_WATER_SCENARIO - Closed-loop run of the MATLAB water soft-PLC
 % (WaterPlc: treatment -> quality -> pump station -> network) against
 % WaterNetworkPlant through a scripted night, recording per scan every PLC
@@ -15,15 +15,21 @@ function sc = record_water_scenario(hours, dt)
 % failure and E-stop.
 %
 %   sc = record_water_scenario(14, 1)   % 14 process hours from 20:00, 1 s scans
+%   n = water_test_topologies();
+%   sc = record_water_scenario(14, 1, n.five)   % the same night on another network
+%   (the script uses DMA1..3, V-DMA1..3, V-ISO-17/18 and V-BYP-23: the network
+%   must have them, in the same positions)
 arguments
     hours (1,1) double = 14
     dt (1,1) double = 1
+    net = []
 end
 here = fileparts(mfilename('fullpath'));
 addpath(fullfile(fileparts(here), 'plc-matlab'));
 rng(11);
 io = water_io();
-plc = WaterPlc();  plant = WaterNetworkPlant();
+plc = WaterPlc();
+if isempty(net), plant = WaterNetworkPlant(); else, plant = WaterNetworkPlant(net); plc.configureNetwork(net); end
 startHour = 20;
 N_ = round(hours * 3600 / dt);
 nu = sum(cell2mat(io.in(:,2)));  ny = sum(cell2mat(io.out(:,3)));
@@ -56,7 +62,7 @@ ev = {
     1.00,   @() C(sp({"V-ISO-18", false, "Bogus"}))                   % bad mode
     1.01,   @() C(sp({"V-X", false, "ClosedLoop"}))                   % unknown valve
     1.10,   @() C(struct('cmd', "setValve", 'valve', "V-ISO-17", 'value', true))
-    1.20,   @() setP('ValveStuck', [false false false false false true])
+    1.20,   @() setStuck("V-BYP-23")
     1.21,   @() C(struct('cmd', "setValve", 'valve', "V-BYP-23", 'value', true))   % travel fault
     1.30,   @() C(struct('cmd', "resetAlarms"))
     1.40,   @() setLink(false)
@@ -145,7 +151,7 @@ ev = {
     13.16,  @() C(sp({"V-DMA2", false, "ClosedLoop"}))
     13.25,  @() C(struct('cmd', "rollbackRemote", 'source', "SPECTRAL", 'valve', "V-DMA1"))
     13.30,  @() C(struct('cmd', "rollbackRemote", 'source', "SPECTRAL", 'valve', "V-DMA2"))
-    13.40,  @() setP('ValveStuck', [false false false true false true])
+    13.40,  @() setStuck(["V-ISO-17" "V-BYP-23"])
     13.41,  @() C(struct('cmd', "setValve", 'valve', "V-ISO-17", 'value', false))   % travel fault
     };
 evT = round(cell2mat(ev(:,1)) * 3600 / dt);
@@ -184,6 +190,7 @@ sc.events = sum(done);
     end
     function setLink(v), linkUp = v; end
     function setP(name, v), plant.(name) = v; end
+    function setStuck(ids), plant.ValveStuck = ismember(plc.Network.ValveId, ids); end
     function setPsf(i, v), plant.PressureSensorFault(i) = v; end
     function setPf(i, v), plant.PumpFaultInjected(i) = v; end
     function setIf(i, v), plant.IntakeFaultInjected(i) = v; end
