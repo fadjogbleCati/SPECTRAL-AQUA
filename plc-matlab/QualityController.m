@@ -67,7 +67,7 @@ classdef QualityController < handle
         ScanCount double = 0
 
         % ---- Alarms / status -----------------------------------------------
-        AlarmAnalyzer logical = [false false false false]   % 1 = plant, 2..4 = DMA1..3
+        AlarmAnalyzer logical = [false false false false]   % 1 = plant, 2.. = DMAs in topology order
         AlarmOverdose logical = false
         AlarmPlantTurb logical = false
         AlarmDmaClLow logical = [false false false]
@@ -97,9 +97,18 @@ classdef QualityController < handle
             obj.OverdoseTimer = Ton(60);
             obj.TurbTimer = Ton(obj.TurbHoldDelay);
             obj.TurbClearTimer = Ton(120);
-            mk = @() arrayfun(@(~) Ton(obj.DmaAlarmDelay), 1:3);
+            obj.configure(3);
+        end
+
+        function configure(obj, m)
+            % CONFIGURE - size the DMA quality alarms for m DMAs (cleared)
+            mk = @() arrayfun(@(~) Ton(obj.DmaAlarmDelay), 1:m);
             obj.DmaClLowTimer = mk(); obj.DmaClHighTimer = mk();
             obj.DmaTurbTimer = mk(); obj.DmaPhTimer = mk();
+            obj.AlarmAnalyzer = [obj.AlarmAnalyzer(1) false(1, m)];
+            obj.AlarmDmaClLow = false(1, m); obj.AlarmDmaClHigh = false(1, m);
+            obj.AlarmDmaTurb = false(1, m); obj.AlarmDmaPh = false(1, m);
+            obj.ClDma = zeros(1, m); obj.TurbDma = zeros(1, m); obj.PhDma = zeros(1, m);
         end
 
         function scan(obj, in, dt)
@@ -111,7 +120,7 @@ classdef QualityController < handle
             obj.ClDma = in.ClDma; obj.TurbDma = in.TurbDma; obj.PhDma = in.PhDma;
             ok = @(v, lo, hi) v >= lo & v <= hi;
             obj.AlarmAnalyzer(1) = obj.AlarmAnalyzer(1) || ~ok(in.ClPlant, 0, 5);
-            obj.AlarmAnalyzer(2:4) = obj.AlarmAnalyzer(2:4) | ~ok(in.ClDma, 0, 5);
+            obj.AlarmAnalyzer(2:end) = obj.AlarmAnalyzer(2:end) | ~ok(in.ClDma, 0, 5);
 
             % ---- 2. Flow proving (no dosing into a dead pipe) -----------------
             obj.FlowTimer.PT = obj.FlowProveDelay;
@@ -153,7 +162,7 @@ classdef QualityController < handle
             obj.QualityOK = ~obj.AlarmPlantTurb;
 
             % ---- 5. DMA quality alarms ---------------------------------------
-            for i = 1:3
+            for i = 1:numel(obj.ClDma)
                 aOk = ~obj.AlarmAnalyzer(i + 1);
                 obj.AlarmDmaClLow(i)  = obj.latchDelay(obj.DmaClLowTimer(i),  aOk && in.ClDma(i) < obj.DmaClLow,  in.ClDma(i) > obj.DmaClLow + 0.05, obj.AlarmDmaClLow(i), dt);
                 obj.AlarmDmaClHigh(i) = obj.latchDelay(obj.DmaClHighTimer(i), aOk && in.ClDma(i) > obj.DmaClHigh, in.ClDma(i) < obj.DmaClHigh - 0.1, obj.AlarmDmaClHigh(i), dt);

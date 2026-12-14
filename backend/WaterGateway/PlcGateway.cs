@@ -40,6 +40,9 @@ public sealed class PlcGateway(IHubContext<PlcHub> hub, IConfiguration config, I
         // network (local only)
         "setValve", "setAuthority", "setClosedLoopAllowed", "setBurstAutoIsolate", "setLowPressure", "setMnfLimit",
         "resetAlarms",
+        // network topology (engineering, from the network configuration page; the PLC
+        // accepts it only while the pump station is OFF)
+        "loadNetwork",
         // simulation
         "setEStop", "setPowerFail", "injectPumpFault", "closeDischarge", "injectLeak", "injectContamination",
         "injectValveStuck", "injectPressureSensorFault", "injectAnalyzerFault", "setTimeScale", "setTimeOfDay",
@@ -62,6 +65,12 @@ public sealed class PlcGateway(IHubContext<PlcHub> hub, IConfiguration config, I
     {
         lock (_stateLock)
             return new { online = _online, plc = _remote, lastUpdate = _lastUpdate, status = _status?.DeepClone() };
+    }
+
+    /// <summary>Copy of the latest PLC status, or null while offline.</summary>
+    public JsonObject? CurrentStatus()
+    {
+        lock (_stateLock) return _online ? _status?.DeepClone() as JsonObject : null;
     }
 
     public object Signals()
@@ -136,6 +145,9 @@ public sealed class PlcGateway(IHubContext<PlcHub> hub, IConfiguration config, I
     {
         var copy = (JsonObject)c.DeepClone();
         copy.Remove("source");
+        if (copy["topology"] is JsonObject t)       // keep the event log readable
+            copy["topology"] = $"{t["name"]} v{t["version"]}: {(t["dmas"] as JsonArray)?.Count} DMAs, " +
+                $"{(t["valves"] as JsonArray)?.Count} valves, {(t["segments"] as JsonArray)?.Count ?? 0} segments";
         return copy.ToJsonString();
     }
 

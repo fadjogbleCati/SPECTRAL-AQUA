@@ -1,5 +1,6 @@
 import type { CSSProperties, ReactNode } from 'react'
 import { fmt, type PlcStatus, type Valve } from './plc'
+import { GEO, layoutNetwork, type NetGeo, type Topology } from './topology'
 
 /* Live P&ID-style schematic of the installation the soft-PLC controls.
    Every colour is a SPECTRAL token, so it follows light / dark mode. */
@@ -76,7 +77,20 @@ function PumpSym({ x, y, run, fault, cmd, label }: { x: number; y: number; run: 
   )
 }
 
-function Dma({ x, y, i, s }: { x: number; y: number; i: number; s: PlcStatus }) {
+function Dma({ x, y, i, s, id, name, onClick, picked }: {
+  x: number; y: number; i: number; s?: PlcStatus; id: string; name: string; onClick?: () => void; picked?: boolean
+}) {
+  if (!s) {                                                  // configuration preview: no live values
+    return (
+      <g onClick={onClick} style={{ cursor: onClick ? 'pointer' : undefined }}>
+        <rect x={x} y={y} width={GEO.boxW} height={GEO.boxH} rx={10} strokeWidth={picked ? 3 : 1.5}
+          style={{ fill: 'var(--sp-card-bg)', stroke: picked ? C.red : C.blue }} />
+        <text x={x + 12} y={y + 22} fontSize={13} fontWeight={700} style={text}>{id}</text>
+        <text x={x + 12} y={y + 40} fontSize={10.5} style={muted}>{name}</text>
+        {picked && <text x={x + 12} y={y + 62} fontSize={9.5} fontWeight={700} style={{ fill: C.red }}>pick the other DMA…</text>}
+      </g>
+    )
+  }
   const n = s.network, q = s.quality
   const alarm = n.alarms.burst[i] || n.alarms.lowPressure[i]
   const warn = n.alarms.nightFlow[i] || q.alarms.chlorineLow[i] || q.alarms.turbidity[i] || q.alarms.ph[i]
@@ -88,10 +102,11 @@ function Dma({ x, y, i, s }: { x: number; y: number; i: number; s: PlcStatus }) 
   ]
   return (
     <g>
-      <rect x={x} y={y} width={220} height={74} rx={10} strokeWidth={alarm ? 2.5 : 1.5}
+      <title>{`${id} · ${name}`}</title>
+      <rect x={x} y={y} width={GEO.boxW} height={GEO.boxH} rx={10} strokeWidth={alarm ? 2.5 : 1.5}
         style={{ fill: 'var(--sp-card-bg)', stroke: border }} className={alarm ? 'sp-blink' : undefined} />
-      <text x={x + 12} y={y + 20} fontSize={13} fontWeight={700} style={text}>DMA{i + 1}</text>
-      <text x={x + 12} y={y + 36} fontSize={9.5} style={muted}>{n.supplied[i] ? 'in supply' : 'NOT SUPPLIED'}</text>
+      <text x={x + 12} y={y + 20} fontSize={13} fontWeight={700} style={text}>{id}</text>
+      <text x={x + 12} y={y + 36} fontSize={9.5} style={muted}>{n.supplied[i] ? (name.length > 13 ? name.slice(0, 12) + '…' : name) : 'NOT SUPPLIED'}</text>
       {(alarm || warn) && <text x={x + 12} y={y + 62} fontSize={9.5} fontWeight={700} style={{ fill: alarm ? C.err : C.amber }}>
         {n.alarms.burst[i] ? 'BURST' : n.alarms.lowPressure[i] ? 'LOW P' : n.alarms.nightFlow[i] ? 'NIGHT FLOW' : 'QUALITY'}
       </text>}
@@ -104,28 +119,105 @@ function Dma({ x, y, i, s }: { x: number; y: number; i: number; s: PlcStatus }) 
   )
 }
 
+/** A valve as the preview draws it: in its normal position, local authority. */
+const idleValve = (id: string, open: boolean): Valve => ({
+  id, cmdOpen: open, positionPct: open ? 100 : 0, open, closed: !open, moving: false, fault: false,
+  authority: 'LOCAL', closedLoopAllowed: false, source: 'NORMAL', requestId: '', revertPending: false, revertRemainingS: 0,
+})
+
+/** Distribution part of the schematic, drawn from the topology: trunk main, DMA inlets, DMAs,
+    segments with their isolation valves, boundary valves between DMAs. With `s` it shows the live
+    process; without, the configuration preview (normal valve positions, clickable DMAs). */
+export function NetworkPart({ t, geo, s, onDmaClick, picked }: {
+  t: Topology; geo: NetGeo; s?: PlcStatus; onDmaClick?: (id: string) => void; picked?: string | null
+}) {
+  const n = s?.network
+  const V = (id: string) => n?.valves.find(v => v.id === id) ?? idleValve(id, !!t.valves.find(v => v.id === id)?.normalOpen)
+  const live = (id: string) => n ? n.dmaIds.indexOf(id) : -1
+  const flowing = (id: string) => { const i = live(id); return i >= 0 && (n?.dmaFlowM3h[i] ?? 0) > 0.5 }
+  const isOpen = (id: string) => { const v = V(id); return v.open || v.positionPct > 2 }
+  const anyFlow = n ? n.dmaFlowM3h.some(f => f > 0.5) : false
+  const leakOn = !!s && s.kpi.leakFlowM3h > 0.5
+  const leakAt = s?.sim.leakAt
+  return (
+    <g>
+      <Pipe d={`M420,95 H${GEO.trunkX} V${geo.trunkBottom}`} flow={anyFlow} />
+      {geo.rows.map(r => r.inlets.map(inl => (
+        <Pipe key={inl.id} d={`M${GEO.trunkX},${inl.y} H${GEO.boxX}`} flow={flowing(r.id) && isOpen(inl.id)} />
+      )))}
+      {geo.lanes.map(l => (
+        <Pipe key={l.id} d={`M${GEO.boxX + GEO.boxW},${l.y1} H${l.x} V${l.y2} H${GEO.boxX + GEO.boxW}`}
+          flow={isOpen(l.id) && flowing(l.to) && flowing(l.from)} />
+      ))}
+      {geo.rows.map(r => r.segs.map(g => {
+        const segOn = n ? n.segmentSupplied[t.segments.findIndex(x => x.id === g.id)] ?? true : true
+        return <Pipe key={g.id} d={`M${g.xa},${r.bottom} V${g.y} H${g.xb} V${r.bottom}`} flow={segOn && flowing(r.id)} />
+      }))}
+      {geo.rows.map(r => {
+        const d = t.dmas.find(x => x.id === r.id)!
+        return <Dma key={r.id} x={GEO.boxX} y={r.y} i={live(r.id)} s={s && live(r.id) >= 0 ? s : undefined} id={r.id}
+          name={d.name} onClick={onDmaClick ? () => onDmaClick(r.id) : undefined} picked={picked === r.id} />
+      })}
+      {geo.rows.map(r => r.inlets.map(inl => <ValveSym key={inl.id} v={V(inl.id)} x={GEO.valveX} y={inl.y} label={inl.id} />))}
+      {geo.lanes.map(l => <ValveSym key={l.id} v={V(l.id)} x={l.x} y={(l.y1 + l.y2) / 2} vertical label={l.id} />)}
+      {geo.rows.map(r => r.segs.map(g => {
+        const segOn = n ? n.segmentSupplied[t.segments.findIndex(x => x.id === g.id)] ?? true : true
+        const leakHere = leakOn && leakAt === g.id
+        return (
+          <g key={g.id}>
+            {g.valves.map(v => <ValveSym key={v.id} v={V(v.id)} x={v.x} y={g.y} label={v.id} />)}
+            <text x={(g.xa + g.xb) / 2} y={g.y - 8} textAnchor="middle" fontSize={10.5} fontWeight={700} style={segOn ? text : muted}>{g.id}</text>
+            {!segOn && <text x={(g.xa + g.xb) / 2} y={g.y + 28} textAnchor="middle" fontSize={10} fontWeight={700} style={{ fill: C.amber }}>isolated</text>}
+            {leakHere && <LeakMark x={(g.xa + g.xb) / 2} y={g.y + 13} flow={s!.kpi.leakFlowM3h} />}
+          </g>
+        )
+      }))}
+      {leakOn && geo.rows.some(r => r.id === leakAt) && (() => {
+        const r = geo.rows.find(x => x.id === leakAt)!
+        return <LeakMark x={GEO.boxX + 150} y={r.bottom + 12} flow={s!.kpi.leakFlowM3h} />
+      })()}
+    </g>
+  )
+}
+
+function LeakMark({ x, y, flow }: { x: number; y: number; flow: number }) {
+  return (
+    <g transform={`translate(${x},${y})`} className="sp-blink">
+      <path d="M0,-9 C5,-2 7,2 7,5 A7,7 0 0 1 -7,5 C-7,2 -5,-2 0,-9 Z" style={{ fill: C.err }} />
+      <text x={12} y={9} fontSize={10.5} fontWeight={700} style={{ fill: C.err }}>leak {fmt(flow, 0)} m³/h</text>
+    </g>
+  )
+}
+
+export function Legend({ x, y }: { x: number; y: number }) {
+  return (
+    <g transform={`translate(${x},${y})`} fontSize={10}>
+      {[[C.green, 'open'], [C.red, 'closed'], [C.amber, 'moving'], [C.err, 'fault']].map(([c, l], k) => (
+        <g key={l} transform={`translate(0,${k * 16})`}>
+          <path d="M0,-5 L12,3 L12,-5 L0,3 Z" style={{ fill: c }} /><text x={18} y={2} style={muted}>{l}</text>
+        </g>
+      ))}
+      <g transform="translate(0,70)"><rect width={12} height={6} y={-4} rx={1.5} style={{ fill: C.blue }} /><text x={18} y={2} style={muted}>SPECTRAL</text></g>
+      <g transform="translate(0,86)"><rect width={12} height={6} y={-4} rx={1.5} style={{ fill: 'var(--sp-text-muted)' }} /><text x={18} y={2} style={muted}>local only</text></g>
+    </g>
+  )
+}
+
+export { PumpSym, Vessel, Pipe }
+
 export default function Schematic({ s }: { s: PlcStatus }) {
-  const ps = s.pumpStation, n = s.network, V = (id: string) => n.valves.find(v => v.id === id)
+  const ps = s.pumpStation, n = s.network
   const pumping = ps.flowM3h > 1
-  const q = n.dmaFlowM3h.map(f => f > 0.5)
-  const segOn = n.segmentS17Supplied
-  const leak = s.kpi.leakFlowM3h > 0.5
-  const bypassOpen = !!V('V-BYP-23')?.open || (V('V-BYP-23')?.positionPct ?? 0) > 2
+  const geo = layoutNetwork(n.topology)
 
   return (
-    <svg viewBox="0 0 1000 450" className="w-full h-auto select-none" role="img" aria-label="Water network schematic">
+    <svg viewBox={`0 0 ${geo.width} ${geo.height}`} className="w-full h-auto select-none" role="img" aria-label="Water network schematic">
       {/* ---- pipes ---- */}
       <Pipe d="M140,335 H180 V300 H200" flow={ps.pumpRunning[0]} />
       <Pipe d="M180,335 V370 H200" flow={ps.pumpRunning[1]} />
       <Pipe d="M240,300 H262 V335" flow={ps.pumpRunning[0]} />
       <Pipe d="M240,370 H262 V335" flow={ps.pumpRunning[1]} />
       <Pipe d="M262,335 H300 V95 H330" flow={pumping} />
-      <Pipe d="M420,95 H470 V360" flow={q.some(Boolean)} />
-      <Pipe d="M470,80 H580" flow={q[0]} />
-      <Pipe d="M470,200 H580" flow={q[1]} />
-      <Pipe d="M470,320 H580" flow={q[2]} />
-      <Pipe d="M800,200 H850 V320 H800" flow={bypassOpen && q[1]} />
-      <Pipe d="M630,357 V412 H790 V357" flow={segOn && q[2]} />
 
       {/* ---- reservoir, dosing, tank ---- */}
       <Vessel x={40} y={280} w={100} h={110} pct={ps.reservoirLevelPct} label="R1 clear well" sub={s.treatment ? `from works ${fmt(s.treatment.prodFlowM3h, 0)} m³/h` : "clear water"} warn={ps.alarms.reservoirLow} />
@@ -146,35 +238,9 @@ export default function Schematic({ s }: { s: PlcStatus }) {
       <Vessel x={330} y={50} w={90} h={90} pct={ps.tankLevelPct} label="T1 elevated tank"
         sub={`fill ${ps.tankStart}→${ps.tankStop} %`} warn={ps.alarms.tankHighHigh || ps.tankLevelPct < 15} />
 
-      {/* ---- distribution ---- */}
-      <ValveSym v={V('V-DMA1')} x={525} y={80} label="V-DMA1" />
-      <ValveSym v={V('V-DMA2')} x={525} y={200} label="V-DMA2" />
-      <ValveSym v={V('V-DMA3')} x={525} y={320} label="V-DMA3" />
-      <Dma x={580} y={43} i={0} s={s} />
-      <Dma x={580} y={163} i={1} s={s} />
-      <Dma x={580} y={283} i={2} s={s} />
-      <ValveSym v={V('V-BYP-23')} x={850} y={260} vertical label="V-BYP-23" />
-      <ValveSym v={V('V-ISO-17')} x={665} y={412} label="V-ISO-17" />
-      <ValveSym v={V('V-ISO-18')} x={760} y={412} label="V-ISO-18" />
-      <text x={712} y={404} textAnchor="middle" fontSize={10.5} fontWeight={700} style={segOn ? text : muted}>S-17</text>
-      {!segOn && <text x={712} y={440} textAnchor="middle" fontSize={10} fontWeight={700} style={{ fill: C.amber }}>isolated</text>}
-      {leak && (
-        <g transform="translate(712,425)" className="sp-blink">
-          <path d="M0,-9 C5,-2 7,2 7,5 A7,7 0 0 1 -7,5 C-7,2 -5,-2 0,-9 Z" style={{ fill: C.err }} />
-          <text x={12} y={9} fontSize={10.5} fontWeight={700} style={{ fill: C.err }}>leak {fmt(s.kpi.leakFlowM3h, 0)} m³/h</text>
-        </g>
-      )}
-
-      {/* ---- legend ---- */}
-      <g transform="translate(880,40)" fontSize={10}>
-        {[[C.green, 'open'], [C.red, 'closed'], [C.amber, 'moving'], [C.err, 'fault']].map(([c, l], k) => (
-          <g key={l} transform={`translate(0,${k * 16})`}>
-            <path d="M0,-5 L12,3 L12,-5 L0,3 Z" style={{ fill: c }} /><text x={18} y={2} style={muted}>{l}</text>
-          </g>
-        ))}
-        <g transform="translate(0,70)"><rect width={12} height={6} y={-4} rx={1.5} style={{ fill: C.blue }} /><text x={18} y={2} style={muted}>SPECTRAL</text></g>
-        <g transform="translate(0,86)"><rect width={12} height={6} y={-4} rx={1.5} style={{ fill: 'var(--sp-text-muted)' }} /><text x={18} y={2} style={muted}>local only</text></g>
-      </g>
+      {/* ---- distribution, drawn from the loaded topology ---- */}
+      <NetworkPart t={n.topology} geo={geo} s={s} />
+      <Legend x={geo.width - 110} y={40} />
     </svg>
   )
 }

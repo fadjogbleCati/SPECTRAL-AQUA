@@ -42,6 +42,7 @@ const SUFFIX: [RegExp, string][] = [
   [/PS1\.AIT01\.Cl$/, 'free chlorine leaving the works'], [/PS1\.AIT02\.Turb$/, 'filtered water turbidity'],
   [/FT01\.Flow$/, 'inlet flow'], [/PT01\.Pressure$/, 'critical-node pressure'], [/AIT01\.Cl$/, 'free chlorine'],
   [/AIT02\.Turb$/, 'turbidity'], [/AIT03\.pH$/, 'pH'],
+  [/^S-[^.]+\.Supplied$/, 'segment in supply (isolation valves open)'],
   [/\.OpenCmd$/, 'open command'], [/\.Position$/, 'position'], [/\.ZSO$/, 'open limit switch'], [/\.ZSC$/, 'closed limit switch'],
 ]
 const describe = (tag: string) => {
@@ -56,7 +57,7 @@ const areaOf = (tag: string): Area =>
   tag.startsWith('WTP.') ? 'Treatment'
     : /^PS1\.(DP01|AIT)/.test(tag) || /^DMA\d\.AIT/.test(tag) ? 'Quality'
     : /^(T1|R1|PS1)\./.test(tag) ? 'Pump station'
-    : tag.startsWith('DMA') ? 'Network'
+    : tag.startsWith('DMA') || tag.startsWith('S-') ? 'Network'
     : tag.startsWith('V-') ? 'Valves' : 'System'
 const kindOf = (tag: string): Kind =>
   /(RunCmd|OpenCmd|DoseSP)$/.test(tag) ? 'command'
@@ -65,11 +66,18 @@ const kindOf = (tag: string): Kind =>
 const STEP = ['SERVICE', 'DRAIN', 'AIR SCOUR', 'WATER WASH', 'RINSE', 'DISABLED', 'ABORTED']
 const MODE = ['AUTO', 'MANUAL', 'OFF']
 const SOURCES: ValveSource[] = ['NORMAL', 'HMI', 'OperatorApproved', 'ClosedLoop', 'ClosedLoopConfirmed', 'REVERTED', 'ROLLBACK', 'LOCAL-PROTECT']
-const VALVES = ['V-DMA1', 'V-DMA2', 'V-DMA3', 'V-ISO-17', 'V-ISO-18', 'V-BYP-23']
+const DEFAULT_DMAS = [1, 2, 3]
+const DEFAULT_VALVES = ['V-DMA1', 'V-DMA2', 'V-DMA3', 'V-ISO-17', 'V-ISO-18', 'V-BYP-23']
+/** DMA numbers (DMA3 -> 3) and valve ids of the network the PLC runs. */
+const netOf = (s?: PlcStatus | null) => ({
+  dmas: s?.network.dmaIds?.map(id => Number(id.replace(/^DMA/, ''))) ?? DEFAULT_DMAS,
+  valves: s?.network.valves.map(v => v.id) ?? DEFAULT_VALVES,
+})
 
 /* --------------------------------- alarms -------------------------------- */
 
-const ALARMS: [string, string, Area, 'critical' | 'warning'][] = [
+type AlarmDef = [string, string, Area, 'critical' | 'warning']
+const alarmDefs = ({ dmas, valves }: ReturnType<typeof netOf>): AlarmDef[] => [
   ['intakeFault1', 'Intake pump IP-1 fault', 'Treatment', 'critical'], ['intakeFault2', 'Intake pump IP-2 fault', 'Treatment', 'critical'],
   ['rawTurbidityHigh', 'River event — intake stopped', 'Treatment', 'warning'], ['analyzerRaw', 'Raw water analyzer fault', 'Treatment', 'critical'],
   ['coagulantPumpFault', 'Coagulant pump fault', 'Treatment', 'critical'], ['settledTurbidityHigh', 'Settled water turbidity high', 'Treatment', 'warning'],
@@ -80,20 +88,21 @@ const ALARMS: [string, string, Area, 'critical' | 'warning'][] = [
   ['reservoirLow', 'Clear well low — dry-run protection', 'Pump station', 'critical'], ['tankHighHigh', 'Tank T1 high-high', 'Pump station', 'critical'],
   ['deadHead', 'Dead-head trip', 'Pump station', 'critical'], ['qualityHold', 'Quality hold — tank filling stopped', 'Pump station', 'warning'],
   ['powerFail', 'Mains failure', 'System', 'critical'], ['eStop', 'Emergency stop', 'System', 'critical'],
-  ...[1, 2, 3].flatMap(i => [
+  ...dmas.flatMap(i => [
     [`lowPressure${i}`, `DMA${i} low pressure`, 'Network', 'critical'], [`burst${i}`, `DMA${i} burst suspected`, 'Network', 'critical'],
     [`nightFlow${i}`, `DMA${i} night flow high`, 'Network', 'warning'], [`pressureSensor${i}`, `DMA${i} pressure transmitter fault`, 'Network', 'critical'],
   ] as [string, string, Area, 'critical' | 'warning'][]),
-  ...VALVES.map(v => [`valveFault:${v}`, `${v} travel fault`, 'Valves', 'critical'] as [string, string, Area, 'critical']),
+  ...valves.map(v => [`valveFault:${v}`, `${v} travel fault`, 'Valves', 'critical'] as [string, string, Area, 'critical']),
   ['spectralLinkLost', 'SPECTRAL link lost (remote authority)', 'SPECTRAL', 'critical'],
   ['analyzerPlant', 'Plant chlorine analyzer fault', 'Quality', 'critical'],
-  ...[1, 2, 3].map(i => [`analyzerDma${i}`, `DMA${i} chlorine analyzer fault`, 'Quality', 'warning'] as [string, string, Area, 'warning']),
+  ...dmas.map(i => [`analyzerDma${i}`, `DMA${i} chlorine analyzer fault`, 'Quality', 'warning'] as [string, string, Area, 'warning']),
   ['overdose', 'Chlorine overdose — dosing stopped', 'Quality', 'critical'], ['plantTurbidity', 'Filtered water turbidity high', 'Quality', 'critical'],
-  ...[1, 2, 3].flatMap(i => [
+  ...dmas.flatMap(i => [
     [`chlorineLow${i}`, `DMA${i} chlorine low`, 'Quality', 'warning'], [`chlorineHigh${i}`, `DMA${i} chlorine high`, 'Quality', 'warning'],
     [`turbidity${i}`, `DMA${i} turbidity high`, 'Quality', 'warning'], [`ph${i}`, `DMA${i} pH out of range`, 'Quality', 'warning'],
   ] as [string, string, Area, 'warning'][]),
 ]
+let ALARMS = alarmDefs(netOf(null))       // follows the loaded network (buildCatalog)
 export const alarmText = (id: string) => ALARMS.find(a => a[0] === id)?.[1] ?? id
 
 /* ---------------------------- status points ---------------------------- */
@@ -102,7 +111,7 @@ const b = (x: boolean | undefined) => ({ v: x == null ? null : x ? 1 : 0 })
 const n = (x: number | null | undefined) => ({ v: x == null || !Number.isFinite(x) ? null : x })
 const e = (labels: string[], x: string) => ({ v: Math.max(0, labels.indexOf(x)) })
 
-function statusGetters(): Getter[] {
+function statusGetters(net: PlcStatus['network'] | undefined): Getter[] {
   const g: Getter[] = []
   const add = (tag: string, label: string, area: Area, kind: Kind, unit: string, get: Getter['get'], extra: Partial<DafPoint> = {}) =>
     g.push({ p: { tag, label, area, kind, unit, channel: 'status', ...extra }, get })
@@ -121,13 +130,13 @@ function statusGetters(): Getter[] {
   add('DOS.ClSetpoint', 'Chlorine dosing — residual set point', 'Quality', 'command', 'mg/L', s => n(s.quality.clSetMgL))
   add('DOS.Trim', 'Chlorine dosing — PI trim', 'Quality', 'measurement', 'mg/L', s => n(s.quality.trimMgL))
   add('DOS.FlowProven', 'Chlorine dosing — flow proven', 'Quality', 'state', '1', s => b(s.quality.flowProven), { bool: true })
-  for (const i of [0, 1, 2]) {
-    add(`DMA${i + 1}.Baseline`, `DMA${i + 1} — flow baseline (burst reference)`, 'Network', 'measurement', 'm3/h', s => n(s.network.baselineM3h[i]))
-    add(`DMA${i + 1}.MNF`, `DMA${i + 1} — minimum night flow 02–04 h`, 'Network', 'measurement', 'm3/h', s => n(s.network.mnfM3h[i]))
-    add(`DMA${i + 1}.Supplied`, `DMA${i + 1} — in supply`, 'Network', 'state', '1', s => b(s.network.supplied[i]), { bool: true })
-  }
-  add('S17.Supplied', 'Segment S-17 — in supply', 'Network', 'state', '1', s => b(s.network.segmentS17Supplied), { bool: true })
-  VALVES.forEach((v, k) => {
+  ;(net?.dmaIds ?? []).forEach((d, i) => {
+    add(`${d}.Baseline`, `${d} — flow baseline (burst reference)`, 'Network', 'measurement', 'm3/h', s => n(s.network.baselineM3h[i]))
+    add(`${d}.MNF`, `${d} — minimum night flow 02–04 h`, 'Network', 'measurement', 'm3/h', s => n(s.network.mnfM3h[i]))
+    add(`${d}.Supplied`, `${d} — in supply`, 'Network', 'state', '1', s => b(s.network.supplied[i]), { bool: true })
+  })
+  add('NET.Version', 'Network topology — version loaded on the PLC', 'Network', 'state', '1', s => n(s.network.topology?.version))
+  ;(net?.valves.map(v => v.id) ?? []).forEach((v, k) => {
     add(`${v}.Authority`, `${v} — authority (LOCAL / REMOTE)`, 'Valves', 'state', '1', s => e(['LOCAL', 'REMOTE'], s.network.valves[k]?.authority ?? 'LOCAL'), { enumLabels: ['LOCAL', 'REMOTE'] })
     add(`${v}.Mode5Allowed`, `${v} — inside the Mode 5 envelope`, 'Valves', 'state', '1', s => b(s.network.valves[k]?.closedLoopAllowed), { bool: true })
     add(`${v}.Source`, `${v} — who commanded it`, 'Valves', 'state', '1', s => e(SOURCES, s.network.valves[k]?.source ?? 'NORMAL'), { enumLabels: SOURCES })
@@ -168,11 +177,12 @@ export function buildCatalog(s: PlcStatus): Catalog {
       return x ? { v: Number.isFinite(x.value) ? x.value : null, bad: x.quality === 'bad' } : { v: null, bad: true }
     }
   })
+  ALARMS = alarmDefs(netOf(s))
   const alarms: Getter[] = ALARMS.map(([id, text, area, sev]) => ({
     p: { tag: `ALM.${id}`, label: text, area, kind: 'alarm', unit: '1', channel: 'alarm', bool: true, severity: sev },
     get: (st: PlcStatus) => ({ v: st.alarms.includes(id) ? 1 : 0 }),
   }))
-  const getters = [...bus, ...statusGetters(), ...alarms]
+  const getters = [...bus, ...statusGetters(s.network), ...alarms]
   const points = getters.map(g => g.p)
   return { points, getters, index: new Map(points.map((p, i) => [p.tag, i])), key: s.signals.map(x => x.tag).join('|') }
 }

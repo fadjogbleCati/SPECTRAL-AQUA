@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Activity, Cpu, Database, Moon, Network, Sun, Waves } from 'lucide-react'
+import { Activity, Cpu, Database, Moon, Network, Sun, Waves, Workflow } from 'lucide-react'
 import { Badge } from './ui/Badge'
 import { Tabs } from './ui/Tabs'
 import { Card } from './ui/Card'
@@ -7,15 +7,16 @@ import { usePlc, sendCommand, hhmm, type PlcStatus } from './plc'
 import Schematic from './Schematic'
 import LogicView from './LogicView'
 import DafView from './DafView'
+import NetworkSetup from './NetworkSetup'
 import { useDafRecorder } from './daf'
 import { TreatmentCard, TreatmentSchematic } from './Treatment'
 import { ValvesCard, SpectralDemoCard } from './Valves'
 import { AlarmsCard, ControlBar, EventsCard, PumpStationCard, QualityCard, SimCard, TrendCard } from './Panels'
 
-type View = 'hmi' | 'network' | 'logic' | 'daf'
+type View = 'hmi' | 'network' | 'logic' | 'daf' | 'setup'
 const viewFromHash = (): View => {
   const h = window.location.hash
-  return h === '#network' ? 'network' : h === '#logic' ? 'logic' : h === '#daf' ? 'daf' : 'hmi'
+  return h === '#network' ? 'network' : h === '#logic' ? 'logic' : h === '#daf' ? 'daf' : h === '#setup' ? 'setup' : 'hmi'
 }
 
 // Embed in SPECTRAL (iframe), read-only and chrome-less:
@@ -106,6 +107,7 @@ export default function App() {
           { id: 'network', label: 'Valves & SPECTRAL', icon: <Network className="h-3.5 w-3.5" /> },
           { id: 'logic', label: 'PLC logic (live)', icon: <Cpu className="h-3.5 w-3.5" /> },
           { id: 'daf', label: 'DAF signals', icon: <Database className="h-3.5 w-3.5" /> },
+          { id: 'setup', label: 'Network setup', icon: <Workflow className="h-3.5 w-3.5" /> },
         ]} />
         <div className="ml-auto flex items-center gap-4">
           {status && <span className="text-xs text-[var(--sp-header-text)] tabular">{hhmm(status.hour)} · ×{status.timeScale} · scan #{status.scan}</span>}
@@ -123,6 +125,7 @@ export default function App() {
         {!status ? <Waiting /> : view === 'network' ? <NetworkView s={status} cmd={cmd} acks={acks} />
           : view === 'logic' ? <LogicView s={status} />
           : view === 'daf' ? <DafView events={events} />
+          : view === 'setup' ? <NetworkSetup s={status} cmd={cmd} />
           : <OperatorView s={status} cmd={cmd} events={events} trend={trend} />}
       </main>
     </div>
@@ -142,7 +145,7 @@ function OperatorView({ s, cmd, events, trend }: { s: PlcStatus; cmd: Cmd; event
         </div>
       )}
       <div className="grid xl:grid-cols-[1fr_380px] gap-4">
-        <Card title="Distribution" subtitle="R1 → PS1 → T1 → DMA1–3 · segment S-17 between V-ISO-17 and V-ISO-18"><Schematic s={s} /></Card>
+        <Card title="Distribution" subtitle={`R1 → PS1 → T1 → ${s.network.dmaIds.join(', ')} · network ${s.network.topology.name} v${s.network.topology.version}`}><Schematic s={s} /></Card>
         <AlarmsCard s={s} />
       </div>
       <div className="grid lg:grid-cols-3 gap-4">
@@ -151,7 +154,7 @@ function OperatorView({ s, cmd, events, trend }: { s: PlcStatus; cmd: Cmd; event
         <SimCard s={s} cmd={cmd} />
       </div>
       <div className="grid xl:grid-cols-[1fr_420px] gap-4">
-        <TrendCard trend={trend} />
+        <TrendCard trend={trend} dmaIds={s.network.dmaIds} />
         <EventsCard events={events} />
       </div>
     </>

@@ -2,7 +2,9 @@
 
 An adaptive digital twin of a drinking-water system, built to be supervised by **SPECTRAL**. The
 system has these parts: a treatment works, chlorine dosing, a pump station with an elevated tank,
-and a three-DMA distribution network.
+and a distribution network of district metered areas (DMAs). The network is configured on the
+HMI's **Network setup** page: add DMAs, connect them with valves, add pipe segments, and load the
+result into the PLC. The default has three DMAs.
 
 The SPECTRAL write path is enforced at the PLC: Mode 4 (operator-approved) and Mode 5
 (closed loop), with an envelope, revert, rollback and local protection.
@@ -21,7 +23,7 @@ The SPECTRAL write path is enforced at the PLC: Mode 4 (operator-approved) and M
 | `plc-matlab/` | MATLAB soft-PLC: treatment, quality, pump station and network programs, the simulated plant, a 100 ms runtime and tests. See its README. |
 | `plc-simulink/` | The same four programs as Simulink PLC block diagrams, plus equivalence tests against the MATLAB classes and the Structured Text that Simulink PLC Coder generates from them (checked scan by scan) |
 | `backend/WaterGateway/` | .NET 10 gateway: PLC link, REST / SignalR, SPECTRAL endpoint, DAF Parquet recorder (`DafRecorder.cs`, see `docs/DAF-PARQUET-LAKE.md`) |
-| `frontend/` | React HMI built on the SPECTRAL theme: schematic, treatment, logic FBD with drill-down, valves, DAF signals |
+| `frontend/` | React HMI built on the SPECTRAL theme: schematic, treatment, logic FBD with drill-down, valves, DAF signals, network setup |
 | `model-template/` | Template for data scientists. It covers how to train a model on the DAF Parquet data, export it to ONNX against the SPECTRAL sidecar contract, and validate it before it is registered. |
 | `scripts/daf_campaign.py` | Fault-injection campaign that generates labelled training data in the Parquet lake |
 | `docs/` | Plan (`WATER-TWIN-SPECTRAL-PLAN-v1.md`) and architecture deck |

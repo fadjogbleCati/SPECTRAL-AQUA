@@ -8,6 +8,7 @@ builder.Services.AddSingleton<DafRecorder>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<DafRecorder>());
 builder.Services.AddSingleton<PlcGateway>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<PlcGateway>());
+builder.Services.AddSingleton<NetworkStore>();
 builder.Services.AddCors(o => o.AddDefaultPolicy(p => p
     .WithOrigins("http://localhost:5174")
     .AllowAnyHeader().AllowAnyMethod().AllowCredentials()));
@@ -57,6 +58,19 @@ spectral.MapPost("/heartbeat", async (PlcGateway gw, CancellationToken ct) =>
 var daf = app.MapGroup("/api/daf");
 daf.MapGet("/recorder", (DafRecorder r) => Results.Ok(r.Info()));
 daf.MapPost("/recorder/rotate", (DafRecorder r) => { r.Rotate(); return Results.Ok(new { ok = true }); });
+
+// ---- Network topology (network configuration page) ---------------------------
+// The running topology is in the PLC status (network.topology); these keep the history.
+var net = app.MapGroup("/api/network");
+net.MapGet("/history", async (NetworkStore s, CancellationToken ct) => Results.Ok(await s.HistoryAsync(ct)));
+net.MapGet("/history/{version:int}", (int version, NetworkStore s) =>
+    s.Get(version) is { } t ? Results.Ok(t) : Results.NotFound());
+net.MapPost("/apply", async (JsonObject body, NetworkStore s, CancellationToken ct) =>
+{
+    if (body["topology"] is not JsonObject t) return Results.BadRequest(new { ok = false, reason = "no topology" });
+    var (ok, msg, version) = await s.ApplyAsync(t, body["comment"]?.ToString(), ct);
+    return ok ? Results.Ok(new { ok, version }) : Results.BadRequest(new { ok, reason = msg });
+});
 
 app.MapHub<PlcHub>("/hubs/plc");
 

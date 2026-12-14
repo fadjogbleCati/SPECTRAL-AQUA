@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import * as signalR from '@microsoft/signalr'
+import type { Topology } from './topology'
 
 /* Types mirror snapshot() in plc-matlab/water_plc_main.m exactly.
    MATLAB NaN / Inf arrive as JSON null.                                   */
@@ -66,7 +67,8 @@ export interface Network {
   revertTimeoutS: number; revertCount: number; lastReject: string
   dmaFlowM3h: number[]; dmaPressureBar: number[]; baselineM3h: (number | null)[]
   mnfM3h: (number | null)[]; mnfLimitM3h: number[]
-  supplied: boolean[]; segmentS17Supplied: boolean
+  supplied: boolean[]; segmentSupplied: boolean[]
+  dmaIds: string[]; topology: Topology
   alarms: { lowPressure: boolean[]; burst: boolean[]; nightFlow: boolean[]; pressureSensor: boolean[]; linkLost: boolean }
 }
 
@@ -96,7 +98,7 @@ export interface PlcStatus {
   treatment: Treatment; pumpStation: PumpStation; network: Network; quality: Quality; logic: Logic
   kpi: { leakM3: number; unservedM3: number; spilledM3: number; leakFlowM3h: number }
   sim: { eStop: boolean; powerFail: boolean; pumpFault: boolean[]; dischargeClosed: boolean
-         leak: 'none' | 'leak' | 'burst'; contamination: boolean; valveStuck: boolean[]
+         leak: 'none' | 'leak' | 'burst'; leakAt: string; contamination: boolean; valveStuck: boolean[]
          pressureSensorFault: boolean[]; analyzerFault: boolean[]; intakeFault: boolean[]
          coagPumpFault: boolean; blowerFault: boolean; bwPumpFault: boolean; rawAnalyzerFault: boolean }
   signals: Signal[]
@@ -114,7 +116,32 @@ function norm(s: PlcStatus): PlcStatus {
   s.alarms = arr(s.alarms ?? []) as string[]
   s.network.valves = arr(s.network.valves)
   s.signals = arr(s.signals ?? [])
+  // a PLC from before the configurable network reports no topology: it runs the default one
+  if (!s.network.topology) {
+    const old = s.network as Network & { segmentS17Supplied?: boolean }
+    s.network.topology = DEFAULT_TOPOLOGY
+    s.network.dmaIds = DEFAULT_TOPOLOGY.dmas.map(d => d.id)
+    s.network.segmentSupplied = [old.segmentS17Supplied ?? true]
+    if (s.sim && !s.sim.leakAt) s.sim.leakAt = 'S-17'
+  }
   return s
+}
+
+/** Same as plc-matlab/water_default_topology.m (fingerprint as the PLC computes it). */
+const DEFAULT_TOPOLOGY: Topology = {
+  schema: 'water-network/1', version: 1, name: 'Default network (3 DMAs)', hash: '01cc99ac',
+  dmas: [
+    { id: 'DMA1', name: 'North', baseDemand: 50, elevation: 2, travelH: 1, bgLeak: 0.3, mnfLimit: 20 },
+    { id: 'DMA2', name: 'Centre', baseDemand: 40, elevation: 5, travelH: 2, bgLeak: 0.25, mnfLimit: 16 },
+    { id: 'DMA3', name: 'South', baseDemand: 60, elevation: 0, travelH: 3, bgLeak: 0.35, mnfLimit: 24 }],
+  valves: [
+    { id: 'V-DMA1', kind: 'inlet', from: 'TRUNK', to: 'DMA1', normalOpen: true },
+    { id: 'V-DMA2', kind: 'inlet', from: 'TRUNK', to: 'DMA2', normalOpen: true },
+    { id: 'V-DMA3', kind: 'inlet', from: 'TRUNK', to: 'DMA3', normalOpen: true },
+    { id: 'V-ISO-17', kind: 'isolation', from: 'DMA3', to: 'S-17', normalOpen: true },
+    { id: 'V-ISO-18', kind: 'isolation', from: 'DMA3', to: 'S-17', normalOpen: true },
+    { id: 'V-BYP-23', kind: 'boundary', from: 'DMA2', to: 'DMA3', normalOpen: false }],
+  segments: [{ id: 'S-17', dma: 'DMA3', share: 0.15 }],
 }
 
 export function usePlc() {
@@ -145,7 +172,7 @@ export function usePlc() {
       const arr = trendRef.current, last = arr[arr.length - 1]
       // process time is monotonic; hour wraps at midnight
       const h = s.processTime / 3600
-      if (last && h < last.h) trendRef.current = []
+      if (last && (h < last.h || last.flow.length !== s.network.dmaFlowM3h.length)) trendRef.current = []   // PLC restart or other network
       if (!last || h - last.h >= 1 / 60) {
         const next = trendRef.current.concat({
           h, hour: s.hour, tank: s.pumpStation.tankLevelPct, res: s.pumpStation.reservoirLevelPct,

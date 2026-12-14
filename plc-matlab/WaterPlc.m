@@ -40,6 +40,12 @@ classdef WaterPlc < handle
             obj.Network.scan(in, dt);
         end
 
+        function configureNetwork(obj, T)
+            % load a parsed network topology into the programs that depend on it
+            obj.Network.configure(T);
+            obj.Quality.configure(numel(T.DmaId));
+        end
+
         function out = outputs(obj)
             % field outputs, in the form WaterNetworkPlant.step expects
             T = obj.Treatment;

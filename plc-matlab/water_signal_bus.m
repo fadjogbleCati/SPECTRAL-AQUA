@@ -44,8 +44,8 @@ end
 add("PS1.DP01.DoseSP",   Q.DoseMgL, "mg/L");
 add("PS1.AIT01.Cl",      Q.ClPlant, "mg/L", Q.AlarmAnalyzer(1));
 add("PS1.AIT02.Turb",    Q.TurbPlant, "[NTU]");
-for i = 1:3
-    d = "DMA" + i;
+for i = 1:numel(plant.DmaId)
+    d = plant.DmaId(i);
     add(d + ".FT01.Flow",     plant.DmaFlow(i), "m3/h");
     add(d + ".PT01.Pressure", plant.DmaPressM(i) / 10.2, "bar", N.AlarmPressureSensor(i));
     add(d + ".AIT01.Cl",      Q.ClDma(i), "mg/L", Q.AlarmAnalyzer(i + 1));
@@ -58,6 +58,9 @@ for k = 1:numel(N.ValveId)
     add(v + ".Position", plant.ValvePos(k), "%");
     add(v + ".ZSO",      plant.ValvePos(k) >= 98, "1");   % open limit switch
     add(v + ".ZSC",      plant.ValvePos(k) <= 2, "1");    % closed limit switch
+end
+for s = 1:numel(plant.SegId)
+    add(plant.SegId(s) + ".Supplied", plant.SegmentSupplied(s), "1");   % fed through an isolation valve
 end
 sig = cell2struct(rows, {'tag', 'value', 'unit', 'quality'}, 2);
 end
