@@ -125,6 +125,7 @@ function DafView({ events }: { events: PlcEvent[] }) {
             <Tile label="Active alarms" value={counts.active} tone={counts.active ? 'alarm' : undefined} />
             <Tile label="Bad quality" value={counts.bad} tone={counts.bad ? 'alarm' : undefined} />
             <Tile label="History" value={`${Math.round((last.t - samples[0].t) / 60)} min`} sub={`${samples.length} samples`} />
+            <RecorderTile />
           </div>
         </div>
       </div>
@@ -248,6 +249,42 @@ function DafView({ events }: { events: PlcEvent[] }) {
 export default memo(DafView)
 
 /* ------------------------------- pieces ------------------------------- */
+
+interface RecorderInfo { enabled: boolean; root: string; runId: string; rowsWritten: number; filesWritten: number; dropped: number; lastError: string | null }
+
+/** Gateway DAF Parquet recorder (training data for the SPECTRAL sidecar models). */
+function RecorderTile() {
+  const [info, setInfo] = useState<RecorderInfo | null>(null)
+  const [busy, setBusy] = useState(false)
+  useEffect(() => {
+    let live = true
+    const poll = () => fetch('/api/daf/recorder').then(r => r.ok ? r.json() : null).then(d => live && setInfo(d)).catch(() => live && setInfo(null))
+    poll()
+    const id = setInterval(poll, 5000)
+    return () => { live = false; clearInterval(id) }
+  }, [])
+  const rotate = async () => {
+    setBusy(true)
+    try { await fetch('/api/daf/recorder/rotate', { method: 'POST' }); setTimeout(() => setBusy(false), 1500) } catch { setBusy(false) }
+  }
+  const on = !!info?.enabled
+  const err = !!info?.lastError
+  return (
+    <div className="rounded-lg bg-[var(--sp-bg-secondary)] px-3 py-2 min-w-[150px]"
+      title={info ? `Parquet lake: ${info.root}\nrun ${info.runId}${info.lastError ? `\nlast error: ${info.lastError}` : ''}` : 'Recorder status not available'}>
+      <div className="text-[10px] uppercase tracking-wide text-[var(--sp-text-muted)]">Parquet recorder</div>
+      <div className={`text-lg font-bold tabular flex items-center gap-1.5 ${err ? 'text-[var(--fbd-alarm)]' : 'text-[var(--sp-text-primary)]'}`}>
+        <span aria-hidden className={`inline-block w-2 h-2 rounded-full ${on && !err ? 'bg-[var(--fbd-on)]' : 'bg-[var(--sp-text-muted)]'}`} />
+        {!info ? '—' : !on ? 'Off' : err ? 'Error' : 'Recording'}
+      </div>
+      <div className="text-[10px] text-[var(--sp-text-muted)] tabular flex items-center gap-2">
+        {info && on ? <>{info.rowsWritten.toLocaleString()} rows · {info.filesWritten} files</> : 'training data for sidecar models'}
+        {on && <button type="button" onClick={rotate} disabled={busy}
+          className="underline decoration-dotted hover:text-[var(--sp-text-primary)] disabled:opacity-50">{busy ? 'closing…' : 'close file'}</button>}
+      </div>
+    </div>
+  )
+}
 
 function Tile({ label, value, sub, tone }: { label: string; value: ReactNode; sub?: string; tone?: 'alarm' }) {
   return (

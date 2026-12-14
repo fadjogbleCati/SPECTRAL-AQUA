@@ -28,3 +28,6 @@ plc-simulink/generated_st/*/html/
 # local tools and third-party material
 .claude/
 Global Water Hackathon*.pdf
+
+# test caches
+.pytest_cache/

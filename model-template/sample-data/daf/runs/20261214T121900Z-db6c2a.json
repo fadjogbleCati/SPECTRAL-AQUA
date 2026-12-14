@@ -1,0 +1,324 @@
+{
+  "schemaVersion": "daf-water/1",
+  "runId": "20261214T121900Z-db6c2a",
+  "startedUtc": "2026-12-14T12:19:00.5312137Z",
+  "startProcessTimeS": 6,
+  "timeScale": 60,
+  "source": "SPECTRAL-AQUA water gateway (MATLAB soft-PLC \u002B simulated plant)",
+  "simulated": true,
+  "samplePeriodS": 0,
+  "tags": [
+    {
+      "tag": "WTP.FT01.RawFlow",
+      "unit": "m3/h"
+    },
+    {
+      "tag": "WTP.AIT01.RawTurb",
+      "unit": "[NTU]"
+    },
+    {
+      "tag": "WTP.AIT02.SetTurb",
+      "unit": "[NTU]"
+    },
+    {
+      "tag": "WTP.DP02.DoseSP",
+      "unit": "mg/L"
+    },
+    {
+      "tag": "WTP.IP1.RunCmd",
+      "unit": "1"
+    },
+    {
+      "tag": "WTP.IP1.Running",
+      "unit": "1"
+    },
+    {
+      "tag": "WTP.CL1.LT01.Sludge",
+      "unit": "%"
+    },
+    {
+      "tag": "WTP.CL1.BD.OpenCmd",
+      "unit": "1"
+    },
+    {
+      "tag": "WTP.IP2.RunCmd",
+      "unit": "1"
+    },
+    {
+      "tag": "WTP.IP2.Running",
+      "unit": "1"
+    },
+    {
+      "tag": "WTP.CL2.LT01.Sludge",
+      "unit": "%"
+    },
+    {
+      "tag": "WTP.CL2.BD.OpenCmd",
+      "unit": "1"
+    },
+    {
+      "tag": "WTP.F1.PDT01.HeadLoss",
+      "unit": "m"
+    },
+    {
+      "tag": "WTP.F1.AIT01.Turb",
+      "unit": "[NTU]"
+    },
+    {
+      "tag": "WTP.F1.Step",
+      "unit": "1"
+    },
+    {
+      "tag": "WTP.F2.PDT01.HeadLoss",
+      "unit": "m"
+    },
+    {
+      "tag": "WTP.F2.AIT01.Turb",
+      "unit": "[NTU]"
+    },
+    {
+      "tag": "WTP.F2.Step",
+      "unit": "1"
+    },
+    {
+      "tag": "WTP.F3.PDT01.HeadLoss",
+      "unit": "m"
+    },
+    {
+      "tag": "WTP.F3.AIT01.Turb",
+      "unit": "[NTU]"
+    },
+    {
+      "tag": "WTP.F3.Step",
+      "unit": "1"
+    },
+    {
+      "tag": "WTP.F4.PDT01.HeadLoss",
+      "unit": "m"
+    },
+    {
+      "tag": "WTP.F4.AIT01.Turb",
+      "unit": "[NTU]"
+    },
+    {
+      "tag": "WTP.F4.Step",
+      "unit": "1"
+    },
+    {
+      "tag": "WTP.AB1.Running",
+      "unit": "1"
+    },
+    {
+      "tag": "WTP.BWP1.Running",
+      "unit": "1"
+    },
+    {
+      "tag": "T1.LT01.Level",
+      "unit": "%"
+    },
+    {
+      "tag": "R1.LT01.Level",
+      "unit": "%"
+    },
+    {
+      "tag": "PS1.FT01.Flow",
+      "unit": "m3/h"
+    },
+    {
+      "tag": "PS1.PT01.Pressure",
+      "unit": "bar"
+    },
+    {
+      "tag": "PS1.PU1.RunCmd",
+      "unit": "1"
+    },
+    {
+      "tag": "PS1.PU1.Running",
+      "unit": "1"
+    },
+    {
+      "tag": "PS1.PU1.Fault",
+      "unit": "1"
+    },
+    {
+      "tag": "PS1.PU2.RunCmd",
+      "unit": "1"
+    },
+    {
+      "tag": "PS1.PU2.Running",
+      "unit": "1"
+    },
+    {
+      "tag": "PS1.PU2.Fault",
+      "unit": "1"
+    },
+    {
+      "tag": "PS1.DP01.DoseSP",
+      "unit": "mg/L"
+    },
+    {
+      "tag": "PS1.AIT01.Cl",
+      "unit": "mg/L"
+    },
+    {
+      "tag": "PS1.AIT02.Turb",
+      "unit": "[NTU]"
+    },
+    {
+      "tag": "DMA1.FT01.Flow",
+      "unit": "m3/h"
+    },
+    {
+      "tag": "DMA1.PT01.Pressure",
+      "unit": "bar"
+    },
+    {
+      "tag": "DMA1.AIT01.Cl",
+      "unit": "mg/L"
+    },
+    {
+      "tag": "DMA1.AIT02.Turb",
+      "unit": "[NTU]"
+    },
+    {
+      "tag": "DMA1.AIT03.pH",
+      "unit": "[pH]"
+    },
+    {
+      "tag": "DMA2.FT01.Flow",
+      "unit": "m3/h"
+    },
+    {
+      "tag": "DMA2.PT01.Pressure",
+      "unit": "bar"
+    },
+    {
+      "tag": "DMA2.AIT01.Cl",
+      "unit": "mg/L"
+    },
+    {
+      "tag": "DMA2.AIT02.Turb",
+      "unit": "[NTU]"
+    },
+    {
+      "tag": "DMA2.AIT03.pH",
+      "unit": "[pH]"
+    },
+    {
+      "tag": "DMA3.FT01.Flow",
+      "unit": "m3/h"
+    },
+    {
+      "tag": "DMA3.PT01.Pressure",
+      "unit": "bar"
+    },
+    {
+      "tag": "DMA3.AIT01.Cl",
+      "unit": "mg/L"
+    },
+    {
+      "tag": "DMA3.AIT02.Turb",
+      "unit": "[NTU]"
+    },
+    {
+      "tag": "DMA3.AIT03.pH",
+      "unit": "[pH]"
+    },
+    {
+      "tag": "V-DMA1.OpenCmd",
+      "unit": "1"
+    },
+    {
+      "tag": "V-DMA1.Position",
+      "unit": "%"
+    },
+    {
+      "tag": "V-DMA1.ZSO",
+      "unit": "1"
+    },
+    {
+      "tag": "V-DMA1.ZSC",
+      "unit": "1"
+    },
+    {
+      "tag": "V-DMA2.OpenCmd",
+      "unit": "1"
+    },
+    {
+      "tag": "V-DMA2.Position",
+      "unit": "%"
+    },
+    {
+      "tag": "V-DMA2.ZSO",
+      "unit": "1"
+    },
+    {
+      "tag": "V-DMA2.ZSC",
+      "unit": "1"
+    },
+    {
+      "tag": "V-DMA3.OpenCmd",
+      "unit": "1"
+    },
+    {
+      "tag": "V-DMA3.Position",
+      "unit": "%"
+    },
+    {
+      "tag": "V-DMA3.ZSO",
+      "unit": "1"
+    },
+    {
+      "tag": "V-DMA3.ZSC",
+      "unit": "1"
+    },
+    {
+      "tag": "V-ISO-17.OpenCmd",
+      "unit": "1"
+    },
+    {
+      "tag": "V-ISO-17.Position",
+      "unit": "%"
+    },
+    {
+      "tag": "V-ISO-17.ZSO",
+      "unit": "1"
+    },
+    {
+      "tag": "V-ISO-17.ZSC",
+      "unit": "1"
+    },
+    {
+      "tag": "V-ISO-18.OpenCmd",
+      "unit": "1"
+    },
+    {
+      "tag": "V-ISO-18.Position",
+      "unit": "%"
+    },
+    {
+      "tag": "V-ISO-18.ZSO",
+      "unit": "1"
+    },
+    {
+      "tag": "V-ISO-18.ZSC",
+      "unit": "1"
+    },
+    {
+      "tag": "V-BYP-23.OpenCmd",
+      "unit": "1"
+    },
+    {
+      "tag": "V-BYP-23.Position",
+      "unit": "%"
+    },
+    {
+      "tag": "V-BYP-23.ZSO",
+      "unit": "1"
+    },
+    {
+      "tag": "V-BYP-23.ZSC",
+      "unit": "1"
+    }
+  ]
+}

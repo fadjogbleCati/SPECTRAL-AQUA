@@ -1,0 +1,137 @@
+{
+  "model": "examples/s17_leak_classifier/s17_leak_classifier.onnx",
+  "contract": "spectral-sidecar-onnx/1",
+  "result": "PASS",
+  "checks": [
+    {
+      "status": "PASS",
+      "check": "file size",
+      "detail": "203 KiB (max 50 MiB)"
+    },
+    {
+      "status": "PASS",
+      "check": "onnx checker",
+      "detail": ""
+    },
+    {
+      "status": "PASS",
+      "check": "no external data",
+      "detail": ""
+    },
+    {
+      "status": "PASS",
+      "check": "opsets",
+      "detail": "{'ai.onnx.ml': 1, 'ai.onnx': 17}"
+    },
+    {
+      "status": "PASS",
+      "check": "metadata keys",
+      "detail": "11 present"
+    },
+    {
+      "status": "PASS",
+      "check": "spectral.contract",
+      "detail": "spectral-sidecar-onnx/1"
+    },
+    {
+      "status": "PASS",
+      "check": "spectral.advisory",
+      "detail": "true"
+    },
+    {
+      "status": "PASS",
+      "check": "spectral.model_class",
+      "detail": "DataDriven"
+    },
+    {
+      "status": "PASS",
+      "check": "spectral.input_basis",
+      "detail": "Simulated"
+    },
+    {
+      "status": "PASS",
+      "check": "spectral.spec",
+      "detail": "aqua.s17-leak-classifier 0.1.0"
+    },
+    {
+      "status": "PASS",
+      "check": "metadata matches spec",
+      "detail": ""
+    },
+    {
+      "status": "PASS",
+      "check": "input x float32 [N, W, F]",
+      "detail": "[('x', 'tensor(float)', ['N', 10, 6])] expected W=10 F=6"
+    },
+    {
+      "status": "PASS",
+      "check": "required outputs",
+      "detail": "have ['label', 'probabilities'], need ['probabilities']"
+    },
+    {
+      "status": "PASS",
+      "check": "features exist in DAF (units)",
+      "detail": "6 features"
+    },
+    {
+      "status": "PASS",
+      "check": "outputs finite (random)",
+      "detail": ""
+    },
+    {
+      "status": "PASS",
+      "check": "probabilities [N, C] float32 (random)",
+      "detail": "(64, 3) float32, C=3"
+    },
+    {
+      "status": "PASS",
+      "check": "probabilities sum to 1 (random)",
+      "detail": ""
+    },
+    {
+      "status": "PASS",
+      "check": "label int64 index (random)",
+      "detail": ""
+    },
+    {
+      "status": "PASS",
+      "check": "deterministic",
+      "detail": ""
+    },
+    {
+      "status": "PASS",
+      "check": "latency p99 (batch 1)",
+      "detail": "0.23 ms (max 20.0 ms)"
+    },
+    {
+      "status": "PASS",
+      "check": "real windows from the lake",
+      "detail": "831 windows, 75 not scorable (gaps)"
+    },
+    {
+      "status": "PASS",
+      "check": "outputs finite (lake)",
+      "detail": ""
+    },
+    {
+      "status": "PASS",
+      "check": "probabilities [N, C] float32 (lake)",
+      "detail": "(831, 3) float32, C=3"
+    },
+    {
+      "status": "PASS",
+      "check": "probabilities sum to 1 (lake)",
+      "detail": ""
+    },
+    {
+      "status": "PASS",
+      "check": "label int64 index (lake)",
+      "detail": ""
+    },
+    {
+      "status": "PASS",
+      "check": "lake accuracy (info; includes training data)",
+      "detail": "0.864 on 831 windows"
+    }
+  ]
+}

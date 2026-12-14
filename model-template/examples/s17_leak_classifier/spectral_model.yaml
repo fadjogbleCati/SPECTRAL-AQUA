@@ -1,0 +1,38 @@
+# Worked example: leak / burst on segment S-17 (DMA3), trained on the twin's DAF lake.
+contract: spectral-sidecar-onnx/1
+
+model:
+  id: aqua.s17-leak-classifier
+  version: 0.1.0
+  name: S-17 leak / burst classifier
+  task: classification
+  model_class: DataDriven
+  input_basis: Simulated
+  may_default: false
+  owner: SPECTRAL-AQUA data science
+  citation: ""
+  intended_use: >-
+    Flags a probable leak or burst on segment S-17 (DMA3) from 10 minutes of DMA flow and
+    pressure, for the operator and for SPECTRAL's isolation planner (advisory only).
+  limitations: >-
+    Trained on the simulator only (WaterNetworkPlant): one leak location, one size per class,
+    no real sensor noise. Not valid when V-DMA3 or V-ISO-17/18 are closed, or under fire flow.
+    Must be retrained on measured data before it leaves shadow mode.
+
+data:
+  daf_schema: daf-water/1
+  sample_period_s: 60
+  window: 10
+  max_gap_s: 300
+
+features:
+  - {tag: DMA3.FT01.Flow, unit: m3/h}
+  - {tag: DMA3.PT01.Pressure, unit: bar}
+  - {tag: DMA2.FT01.Flow, unit: m3/h}
+  - {tag: DMA2.PT01.Pressure, unit: bar}
+  - {tag: PS1.PT01.Pressure, unit: bar}
+  - {tag: hour, unit: h}
+
+outputs:
+  classes: [none, leak, burst]
+  label_column: label.leak

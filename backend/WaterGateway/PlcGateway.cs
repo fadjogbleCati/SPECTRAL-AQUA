@@ -25,7 +25,7 @@ public enum CommandSource { Hmi, Spectral }
 /// 2 s watchdog), plus: each command waits for the PLC's ack, and the source of a
 /// command is set here, never taken from the caller.
 /// </summary>
-public sealed class PlcGateway(IHubContext<PlcHub> hub, IConfiguration config, ILogger<PlcGateway> log)
+public sealed class PlcGateway(IHubContext<PlcHub> hub, IConfiguration config, ILogger<PlcGateway> log, DafRecorder daf)
     : BackgroundService
 {
     private static readonly HashSet<string> HmiCommands =
@@ -109,8 +109,11 @@ public sealed class PlcGateway(IHubContext<PlcHub> hub, IConfiguration config, I
         var ok = ack["ok"]?.GetValueKind() == JsonValueKind.True;
         var reason = ack["reason"]?.ToString();
         var who = source == CommandSource.Spectral ? "SPECTRAL" : "Operator";
-        if (ok) await AddEventAsync(source == CommandSource.Spectral ? "warning" : "info", $"{who} command: {Describe(cmd)}");
-        else await AddEventAsync("warning", $"{who} command REFUSED by PLC ({reason}): {Describe(cmd)}");
+        var text = ok ? $"{who} command: {Describe(cmd)}" : $"{who} command REFUSED by PLC ({reason}): {Describe(cmd)}";
+        daf.OnEvent(ok ? "info" : "warning", text, source == CommandSource.Spectral ? "SPECTRAL" : "HMI", "command",
+            name, ok, string.IsNullOrEmpty(reason) ? null : reason, cmd);
+        if (ok) await AddEventAsync(source == CommandSource.Spectral ? "warning" : "info", text, record: false);
+        else await AddEventAsync("warning", text, record: false);
         return new(ok, ok ? "accepted" : "refused", string.IsNullOrEmpty(reason) ? null : reason, rid);
     }
 
@@ -209,6 +212,7 @@ public sealed class PlcGateway(IHubContext<PlcHub> hub, IConfiguration config, I
             _lastUpdate = DateTimeOffset.UtcNow;
         }
         if (!_online) await SetOnlineAsync(true);
+        daf.OnStatus(status);
         await DetectEventsAsync(previous, status);
         await hub.Clients.All.SendAsync("status", status);
     }
@@ -225,6 +229,7 @@ public sealed class PlcGateway(IHubContext<PlcHub> hub, IConfiguration config, I
     private async Task SetOnlineAsync(bool online)
     {
         _online = online;
+        if (online) daf.NewRun();
         await hub.Clients.All.SendAsync("connection", new { online });
         await AddEventAsync(online ? "info" : "alarm", online ? "PLC communication established" : "PLC communication lost");
     }
@@ -330,9 +335,10 @@ public sealed class PlcGateway(IHubContext<PlcHub> hub, IConfiguration config, I
         }
     }
 
-    private async Task AddEventAsync(string severity, string message)
+    private async Task AddEventAsync(string severity, string message, bool record = true)
     {
         var ev = new PlcEvent(DateTimeOffset.UtcNow, severity, message);
+        if (record) daf.OnEvent(severity, message);
         lock (_stateLock)
         {
             _events.AddFirst(ev);
