@@ -148,8 +148,8 @@ function DafView({ events }: { events: PlcEvent[] }) {
           <input type="checkbox" checked={onlyActive} onChange={e => setOnlyActive(e.target.checked)} />active alarms / bad quality only
         </label>
         <div className="ml-auto flex items-center gap-2">
-          <button className={`daf-btn ${paused ? 'on' : ''}`} onClick={() => setPaused(p => !p)} title={paused ? 'Resume live update' : 'Freeze the view'}>
-            {paused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}{paused ? 'Resume' : 'Pause'}
+          <button className={`daf-btn ${paused ? 'on' : ''}`} onClick={() => setPaused(p => !p)} title={paused ? 'Resume the live view' : 'Freeze the view (the recorder keeps recording)'}>
+            {paused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}{paused ? 'Live' : 'Freeze view'}
           </button>
           <div className="daf-tabs">
             <button className={view === 'charts' ? 'active' : ''} onClick={() => setView('charts')}><LineChart className="h-3.5 w-3.5" />Charts</button>
@@ -250,38 +250,73 @@ export default memo(DafView)
 
 /* ------------------------------- pieces ------------------------------- */
 
-interface RecorderInfo { enabled: boolean; root: string; runId: string; rowsWritten: number; filesWritten: number; dropped: number; lastError: string | null }
+interface RecorderInfo {
+  enabled: boolean; mode: 'recording' | 'paused' | 'stopped' | 'off'; sinceUtc: string; root: string; runId: string
+  rowsWritten: number; filesWritten: number; dropped: number; samplesSkipped: number; lastError: string | null
+}
 
-/** Gateway DAF Parquet recorder (training data for the SPECTRAL sidecar models). */
+const REC_LABEL = { recording: 'Recording', paused: 'Paused', stopped: 'Stopped', off: 'Off' } as const
+
+/** Gateway DAF Parquet recorder (training data for the SPECTRAL sidecar models), with the operator's
+ *  Start / Pause / Resume / Stop. Pause keeps the run (the gap is recorded); Stop ends it. */
 function RecorderTile() {
   const [info, setInfo] = useState<RecorderInfo | null>(null)
   const [busy, setBusy] = useState(false)
+  const [msg, setMsg] = useState<string | null>(null)
+  const poll = () => fetch('/api/daf/recorder').then(r => r.ok ? r.json() : null).then(d => setInfo(d)).catch(() => setInfo(null))
   useEffect(() => {
     let live = true
-    const poll = () => fetch('/api/daf/recorder').then(r => r.ok ? r.json() : null).then(d => live && setInfo(d)).catch(() => live && setInfo(null))
-    poll()
-    const id = setInterval(poll, 5000)
+    const p = () => fetch('/api/daf/recorder').then(r => r.ok ? r.json() : null).then(d => live && setInfo(d)).catch(() => live && setInfo(null))
+    p()
+    const id = setInterval(p, 5000)
     return () => { live = false; clearInterval(id) }
   }, [])
-  const rotate = async () => {
-    setBusy(true)
-    try { await fetch('/api/daf/recorder/rotate', { method: 'POST' }); setTimeout(() => setBusy(false), 1500) } catch { setBusy(false) }
+  const act = async (action: 'start' | 'pause' | 'resume' | 'stop' | 'rotate') => {
+    setBusy(true); setMsg(null)
+    try {
+      const r = await fetch(`/api/daf/recorder/${action}`, { method: 'POST' })
+      const j = await r.json().catch(() => ({}))
+      if (!r.ok) setMsg(r.status === 404 ? 'This gateway is an older build — restart it (stop.bat, then start.bat).' : (j.reason ?? r.statusText))
+      if (j.recorder) setInfo(j.recorder)
+      else setTimeout(poll, 1200)
+    } catch { setMsg('gateway not reachable') }
+    setBusy(false)
   }
-  const on = !!info?.enabled
+  const mode = info ? (info.enabled ? info.mode ?? 'recording' : 'off') : null
   const err = !!info?.lastError
+  const since = info?.sinceUtc ? new Date(info.sinceUtc).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''
+  const dot = mode === 'recording' && !err ? 'bg-[var(--fbd-on)]' : mode === 'paused' ? 'bg-[var(--fbd-amber)]' : 'bg-[var(--sp-text-muted)]'
+  const btn = (action: 'start' | 'pause' | 'resume' | 'stop', label: string, icon: ReactNode, title: string) => (
+    <button type="button" className="daf-btn py-0.5! px-2!" disabled={busy} onClick={() => act(action)} title={title}>{icon}{label}</button>
+  )
   return (
-    <div className="rounded-lg bg-[var(--sp-bg-secondary)] px-3 py-2 min-w-[150px]"
-      title={info ? `Parquet lake: ${info.root}\nrun ${info.runId}${info.lastError ? `\nlast error: ${info.lastError}` : ''}` : 'Recorder status not available'}>
+    <div className="rounded-lg bg-[var(--sp-bg-secondary)] px-3 py-2 col-span-3 sm:col-span-2 min-w-[150px]"
+      title={info ? `Parquet lake: ${info.root}\nrun ${info.runId || '—'}${info.lastError ? `\nlast error: ${info.lastError}` : ''}` : 'Recorder status not available'}>
       <div className="text-[10px] uppercase tracking-wide text-[var(--sp-text-muted)]">Parquet recorder</div>
       <div className={`text-lg font-bold tabular flex items-center gap-1.5 ${err ? 'text-[var(--fbd-alarm)]' : 'text-[var(--sp-text-primary)]'}`}>
-        <span aria-hidden className={`inline-block w-2 h-2 rounded-full ${on && !err ? 'bg-[var(--fbd-on)]' : 'bg-[var(--sp-text-muted)]'}`} />
-        {!info ? '—' : !on ? 'Off' : err ? 'Error' : 'Recording'}
+        <span aria-hidden className={`inline-block w-2 h-2 rounded-full ${dot}`} />
+        {!mode ? '—' : err && mode === 'recording' ? 'Error' : REC_LABEL[mode]}
+        {mode && mode !== 'recording' && mode !== 'off' && since &&
+          <span className="text-[10px] font-normal text-[var(--sp-text-muted)]">since {since}</span>}
       </div>
-      <div className="text-[10px] text-[var(--sp-text-muted)] tabular flex items-center gap-2">
-        {info && on ? <>{info.rowsWritten.toLocaleString()} rows · {info.filesWritten} files</> : 'training data for sidecar models'}
-        {on && <button type="button" onClick={rotate} disabled={busy}
-          className="underline decoration-dotted hover:text-[var(--sp-text-primary)] disabled:opacity-50">{busy ? 'closing…' : 'close file'}</button>}
+      <div className="text-[10px] text-[var(--sp-text-muted)] tabular">
+        {!info ? 'training data for sidecar models'
+          : mode === 'off' ? 'turned off in the gateway configuration'
+          : <>{info.rowsWritten.toLocaleString()} rows · {info.filesWritten} files{info.samplesSkipped > 0 && <> · {info.samplesSkipped.toLocaleString()} not recorded</>}</>}
       </div>
+      {mode && mode !== 'off' && (
+        <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
+          {mode === 'recording' && btn('pause', 'Pause recording', <Pause className="h-3 w-3" />,
+            'Stop writing data for now. The run stays open; Resume continues it and the gap is recorded.')}
+          {mode === 'paused' && btn('resume', 'Resume', <Play className="h-3 w-3" />, 'Continue the same run (the gap is recorded in the run manifest)')}
+          {mode === 'stopped' && btn('start', 'Start recording', <Play className="h-3 w-3" />, 'Start a new data run')}
+          {mode !== 'stopped' && btn('stop', 'Stop', <Square className="h-3 w-3" />, 'End the data run. Start begins a new one.')}
+          {mode === 'recording' && <button type="button" onClick={() => act('rotate')} disabled={busy}
+            className="text-[10px] text-[var(--sp-text-muted)] underline decoration-dotted hover:text-[var(--sp-text-primary)] disabled:opacity-50"
+            title="Close the open Parquet file now (recording goes on in a new file)">close file</button>}
+        </div>
+      )}
+      {msg && <div className="text-[10px] text-[var(--fbd-alarm)] mt-1">{msg}</div>}
     </div>
   )
 }

@@ -58,6 +58,12 @@ spectral.MapPost("/heartbeat", async (PlcGateway gw, CancellationToken ct) =>
 var daf = app.MapGroup("/api/daf");
 daf.MapGet("/recorder", (DafRecorder r) => Results.Ok(r.Info()));
 daf.MapPost("/recorder/rotate", (DafRecorder r) => { r.Rotate(); return Results.Ok(new { ok = true }); });
+// operator control from the HMI: start | pause | resume | stop
+daf.MapPost("/recorder/{action}", (string action, DafRecorder r) =>
+{
+    var (ok, reason) = r.Control(action);
+    return ok ? Results.Ok(new { ok = true, recorder = r.Info() }) : Results.BadRequest(new { ok = false, reason });
+});
 
 // ---- Network topology (network configuration page) ---------------------------
 // The running topology is in the PLC status (network.topology); these keep the history.
