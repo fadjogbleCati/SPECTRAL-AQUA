@@ -26,6 +26,16 @@ namespace WaterGateway;
 /// time goes backwards (simulator reset). Files are written as hidden .name.tmp and renamed when complete,
 /// so a reader never sees a half-written file; a file is closed every RollMinutes, when the tag
 /// set changes, at a new run, on POST /api/daf/recorder/rotate and on shutdown.
+///
+/// The operator controls it from the HMI (DAF signals tab), POST /api/daf/recorder/{action}:
+/// <list type="bullet">
+/// <item>pause - stop writing; the run stays open. resume continues the same run; the gap is
+///   written into the run manifest (<c>pauses</c>) and the events table, so a model never
+///   trains across it.</item>
+/// <item>stop - end the run; start begins a new one.</item>
+/// </list>
+/// The state is kept in <c>recorder.state.json</c> under the root, so a restart keeps it.
+/// (<c>Daf:Enabled = false</c> still turns the recorder off completely.)
 /// </summary>
 public sealed class DafRecorder(IConfiguration config, ILogger<DafRecorder> log, IHostEnvironment env)
     : BackgroundService
@@ -49,18 +59,83 @@ public sealed class DafRecorder(IConfiguration config, ILogger<DafRecorder> log,
     private string? _lastError;
     private bool _newRunRequested = true;
     private readonly List<EventMsg> _early = [];
+    private JsonObject? _manifest;
+    private DateTime? _pausedUtc;
+    private double? _pausedProcessTime;
+
+    // operator control: "recording" | "paused" | "stopped" (set by the API, kept on disk)
+    private readonly object _ctl = new();
+    private volatile string _mode = "recording";
+    private DateTime _modeSinceUtc = DateTime.UtcNow;
+    private long _skipped;
+    private bool _stateLoaded;
+
+    private string StateFile => Path.Combine(_root, "recorder.state.json");
+
+    private void LoadState()
+    {
+        lock (_ctl)
+        {
+            if (_stateLoaded) return;
+            _stateLoaded = true;
+            try
+            {
+                if (!File.Exists(StateFile)) return;
+                var j = JsonNode.Parse(File.ReadAllText(StateFile));
+                var m = j?["mode"]?.ToString();
+                if (m is "recording" or "paused" or "stopped") _mode = m;
+                if (j?["sinceUtc"]?.GetValue<DateTime>() is { } t) _modeSinceUtc = t;
+            }
+            catch (Exception ex) { log.LogWarning(ex, "DAF recorder: cannot read {File}", StateFile); }
+        }
+    }
+
+    /// <summary>Operator command from the HMI: start, pause, resume or stop.</summary>
+    public (bool ok, string? reason) Control(string action)
+    {
+        if (!_enabled) return (false, "the recorder is turned off in the gateway configuration (Daf:Enabled)");
+        LoadState();
+        lock (_ctl)
+        {
+            var to = (action, _mode) switch
+            {
+                ("start", "stopped") => "recording",
+                ("resume" or "start", "paused") => "recording",
+                ("pause", "recording") => "paused",
+                ("stop", "recording" or "paused") => "stopped",
+                _ => null
+            };
+            if (to is null)
+                return (false, action is "start" or "resume" or "pause" or "stop" ? $"cannot {action} while {_mode}" : "unknown action");
+            var from = _mode;
+            _mode = to;
+            _modeSinceUtc = DateTime.UtcNow;
+            try
+            {
+                Directory.CreateDirectory(_root);
+                File.WriteAllText(StateFile, JsonSerializer.Serialize(new { mode = _mode, sinceUtc = _modeSinceUtc }));
+            }
+            catch (Exception ex) { log.LogWarning(ex, "DAF recorder: cannot save {File}", StateFile); }
+            _queue.Writer.TryWrite(new ControlMsg(DateTime.UtcNow, from, to));
+            log.LogInformation("DAF recorder: {From} -> {To}", from, to);
+            return (true, null);
+        }
+    }
 
     // ---- producer side (called by PlcGateway, never blocks) ------------------------------
     public void OnStatus(JsonObject status)
     {
-        if (_enabled && !_queue.Writer.TryWrite(new StatusMsg(DateTime.UtcNow, status.DeepClone().AsObject())))
+        if (!_enabled) return;
+        if (!_stateLoaded) LoadState();
+        if (_mode != "recording") { Interlocked.Increment(ref _skipped); return; }
+        if (!_queue.Writer.TryWrite(new StatusMsg(DateTime.UtcNow, status.DeepClone().AsObject())))
             Interlocked.Increment(ref _dropped);
     }
 
     public void OnEvent(string severity, string message, string source = "PLC", string kind = "event",
         string? command = null, bool? accepted = null, string? reason = null, JsonObject? payload = null)
     {
-        if (_enabled)
+        if (_enabled && _mode == "recording")
             _queue.Writer.TryWrite(new EventMsg(DateTime.UtcNow, severity, kind, source, command, accepted, reason, message,
                 payload?.ToJsonString()));
     }
@@ -69,21 +144,30 @@ public sealed class DafRecorder(IConfiguration config, ILogger<DafRecorder> log,
 
     public void Rotate() { if (_enabled) _queue.Writer.TryWrite(new RotateMsg()); }
 
-    public object Info() => new
+    public object Info() => InfoCore();
+
+    private object InfoCore()
     {
-        enabled = _enabled, root = _root, schemaVersion = SchemaVersion, runId = _runId,
+        if (_enabled && !_stateLoaded) LoadState();
+        return new
+    {
+        enabled = _enabled, mode = _enabled ? _mode : "off", sinceUtc = _modeSinceUtc,
+        root = _root, schemaVersion = SchemaVersion, runId = _runId,
+        samplesSkipped = Interlocked.Read(ref _skipped),
         samplePeriodS = _samplePeriod, rollMinutes = _roll.TotalMinutes,
         rowsWritten = Interlocked.Read(ref _rows), eventRowsWritten = Interlocked.Read(ref _eventRows),
         filesWritten = Interlocked.Read(ref _files), dropped = Interlocked.Read(ref _dropped),
         currentFile = _signals.CurrentPath, lastError = _lastError
     };
+    }
 
     // ---- writer loop ----------------------------------------------------------------------
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
         if (!_enabled) { log.LogInformation("DAF Parquet recorder disabled"); return; }
         Directory.CreateDirectory(_root);
-        log.LogInformation("DAF Parquet recorder writing to {Root}", _root);
+        LoadState();
+        log.LogInformation("DAF Parquet recorder writing to {Root} ({Mode})", _root, _mode);
         using var tick = new PeriodicTimer(TimeSpan.FromSeconds(1));
         var reader = _queue.Reader;
         var tickTask = tick.WaitForNextTickAsync(ct).AsTask();
@@ -112,6 +196,7 @@ public sealed class DafRecorder(IConfiguration config, ILogger<DafRecorder> log,
             switch (msg)
             {
                 case NewRunMsg: _newRunRequested = true; break;
+                case ControlMsg c: await OnControlAsync(c); break;
                 case RotateMsg: await CloseAllAsync(); break;
                 case StatusMsg s: await OnStatusRowAsync(s); break;
                 case EventMsg e: await OnEventRowAsync(e); break;
@@ -189,6 +274,60 @@ public sealed class DafRecorder(IConfiguration config, ILogger<DafRecorder> log,
         Interlocked.Increment(ref _eventRows);
     }
 
+    private async Task OnControlAsync(ControlMsg c)
+    {
+        var haveRun = _runId != "" && !_newRunRequested;
+        if (c.To == "paused" && haveRun)
+        {
+            _pausedUtc = c.Time; _pausedProcessTime = double.IsFinite(_lastProcessTime) ? _lastProcessTime : null;
+            await RecorderEventAsync(c.Time, "recording paused by the operator: no data until it is resumed");
+            await CloseAllAsync();
+        }
+        else if (c.From == "paused" && c.To == "recording" && haveRun && _pausedUtc is { } from)
+        {
+            // same run; the gap goes into the manifest so a model never trains across it
+            if (_manifest is not null)
+            {
+                if (_manifest["pauses"] is not JsonArray pauses) _manifest["pauses"] = pauses = [];
+                pauses.Add(new JsonObject
+                {
+                    ["fromUtc"] = from, ["toUtc"] = c.Time, ["fromProcessTimeS"] = _pausedProcessTime
+                });
+                await WriteManifestAsync();
+            }
+            _pausedUtc = null;
+            await RecorderEventAsync(c.Time, $"recording resumed after {(c.Time - from).TotalMinutes:0.#} min (gap in this run, see the run manifest)");
+        }
+        else if (c.To == "stopped")
+        {
+            if (haveRun)
+            {
+                if (_manifest is not null) { _manifest["stoppedUtc"] = c.Time; await WriteManifestAsync(); }
+                await RecorderEventAsync(c.Time, "recording stopped by the operator: run ended");
+            }
+            await CloseAllAsync();
+            _newRunRequested = true; _pausedUtc = null;
+        }
+        else if (c.To == "recording")
+        {
+            _newRunRequested = true;          // start (after stop, or resume with no open run): a new run
+            _early.Add(new EventMsg(c.Time, "info", "recorder", "HMI", null, null, null,
+                "recording started by the operator", null));
+        }
+    }
+
+    private async Task RecorderEventAsync(DateTime t, string message) =>
+        await OnEventRowAsync(new EventMsg(t, "info", "recorder", "HMI", null, null, null, message, null));
+
+    private async Task WriteManifestAsync()
+    {
+        if (_manifest is null) return;
+        var dir = Path.Combine(_root, "runs");
+        Directory.CreateDirectory(dir);
+        await File.WriteAllTextAsync(Path.Combine(dir, _runId + ".json"),
+            _manifest.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+    }
+
     private async Task StartRunAsync(DateTime t, JsonObject st)
     {
         await CloseAllAsync();
@@ -209,10 +348,8 @@ public sealed class DafRecorder(IConfiguration config, ILogger<DafRecorder> log,
             network = st["network"]?["topology"]?.DeepClone(),
             tags
         };
-        var dir = Path.Combine(_root, "runs");
-        Directory.CreateDirectory(dir);
-        await File.WriteAllTextAsync(Path.Combine(dir, _runId + ".json"),
-            JsonSerializer.Serialize(manifest, new JsonSerializerOptions { WriteIndented = true }));
+        _manifest = JsonSerializer.SerializeToNode(manifest)!.AsObject();
+        await WriteManifestAsync();
         log.LogInformation("DAF recorder: new run {Run} ({Tags} tags)", _runId, tags.Length);
         var early = _early.ToArray();
         _early.Clear();
@@ -286,6 +423,7 @@ public sealed class DafRecorder(IConfiguration config, ILogger<DafRecorder> log,
         bool? Accepted, string? Reason, string Message, string? Payload);
     private sealed record NewRunMsg;
     private sealed record RotateMsg;
+    private sealed record ControlMsg(DateTime Time, string From, string To);
 }
 
 public enum ColKind { Double, Long, Bool, String, Time }

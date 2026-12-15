@@ -64,6 +64,18 @@ def test_windows_never_cross_runs(tmp_path):
     assert len(w.x) == 4 and set(w.run_id) == {"R1", "R2"}   # 2 windows per run, none spanning both
 
 
+def test_windows_skip_missing_rows(tmp_path):
+    # recorder paused inside a run: rows 6..11 (60 s) are missing, longer than max_gap_s = 20
+    write_lake(tmp_path, [r for r in rows("R1", 16) if not 6 <= int(r["process_time_s"] // 10) <= 11])
+    df = lake.load_signals(str(tmp_path))
+    w = lake.make_windows(df, ["A.FT01.Flow", "hour"], 3, 10, 20)
+    flows = [list(x[:, 0]) for x in w.x]
+    assert [5, 5, 5] in flows                        # 2 grid points inside max_gap_s reuse the last row
+    assert all(f != [5, 5, 12] and f != [5, 12, 13] for f in flows)   # nothing spans the pause
+    assert all(not np.isnan(x).any() for x in w.x)
+    assert [12, 13, 14] in flows and w.dropped > 0
+
+
 def anomaly_model(window, n_features, opset=17):
     """score = sigmoid(mean(x) - 5): a minimal contract-conforming graph."""
     g = helper.make_graph(

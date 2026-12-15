@@ -51,7 +51,7 @@ a plain dump would miss.
    - A file is written as a hidden `.name.tmp` file and renamed only when complete, so a reader
      never sees half a file.
    - A file is closed every 10 minutes, at a new run, when the tag set changes, on
-     `POST /api/daf/recorder/rotate`, and on shutdown. A crash loses at most the open file.
+     `POST /api/daf/recorder/rotate`, on pause or stop, and on shutdown. A crash loses at most the open file.
    - The queue drops the oldest samples rather than block the gateway. The drop count is
      reported.
 
@@ -65,7 +65,29 @@ a plain dump would miss.
 The PLC publishes one sample per 100 ms. Recorded at full rate, that is 864 000 rows a day,
 roughly 150–300 MB a day with Zstd. Two settings change the volume:
 - `Daf:SamplePeriodS`: decimate to N process seconds per row (for example 1 or 5 s);
-- `Daf:Enabled`: turn the recorder off.
+- `Daf:Enabled`: turn the recorder off completely.
+
+## Start, pause and stop (from the HMI)
+
+The "Parquet recorder" card on the HMI's **DAF signals** tab has the controls:
+
+| Button | What it does |
+|---|---|
+| **Pause recording** | Stops writing and closes the open files. The run stays open. |
+| **Resume** | Continues the same run. The gap goes into the run manifest (`pauses`: from / to UTC, process time at the pause) and the events table. |
+| **Stop** | Ends the run: the manifest gets `stoppedUtc`, and the files are closed. |
+| **Start recording** | Begins a new run. |
+| **close file** | Closes the open Parquet file now; recording goes on in a new file. |
+
+- **Events table:** every change is an event of kind `recorder` ("recording paused by the operator", ...).
+- **Not recorded while paused or stopped:** samples and events are counted ("not recorded" on the card).
+- **Restart:** the state is kept in `recorder.state.json` under `Daf:Root`, so a paused or stopped
+  recorder stays that way after a gateway restart. After a restart, Resume or Start begins a new run.
+- **Model windows never cross a pause.** Process time keeps running while the recorder is paused, so
+  the pause is a gap in `process_time_s`. `model-template`'s `lake.py` drops any window with a gap
+  longer than `max_gap_s`.
+- **New runs:** a network load or a PLC reconnect while paused also means a new run when recording
+  continues.
 
 ## Configuration (`appsettings.json`)
 
@@ -76,8 +98,10 @@ roughly 150–300 MB a day with Zstd. Two settings change the volume:
 Endpoints:
 - `GET /api/daf/recorder`: status (run, rows, files, dropped, last error).
 - `POST /api/daf/recorder/rotate`: close the current file now.
+- `POST /api/daf/recorder/{start|pause|resume|stop}`: the operator controls above. A change that does
+  not apply (for example resume while recording) is refused with a reason.
 
-The HMI's DAF page shows this as the "Parquet recorder" tile.
+The HMI's DAF page shows this as the "Parquet recorder" card, with the buttons.
 
 ## Still open
 
