@@ -1,5 +1,8 @@
 # SPECTRAL model template for data scientists
 
+Step-by-step guide: [`docs/guide/05-model-template.md`](../docs/guide/05-model-template.md) and the
+tutorial [`docs/guide/06-build-your-own-model.md`](../docs/guide/06-build-your-own-model.md).
+
 This kit takes you from the **DAF Parquet lake** (the twin's recorded signals) to a model that
 can be **registered in SPECTRAL** and run in a model sidecar.
 
@@ -10,6 +13,7 @@ can be **registered in SPECTRAL** and run in a model sidecar.
 | `spectral_sdk/lake.py` | Reads the lake (`load_signals`, `load_events`, `runs`, `tag_units`) and builds windows with the **same rules as the live sidecar** (`make_windows`) |
 | `spectral_sdk/contract.py` | `flatten_window_input` (puts the contract input in front of a 2-D model), `finalize` (metadata from the spec plus the training record), `validate` |
 | `examples/s17_leak_classifier/` | Worked example: a leak / burst classifier for segment S-17, from the lake to a validated ONNX file |
+| `examples/t1_level_forecast/` | Tutorial example: a 30-minute forecast of tank T1's level (regression, no labels needed, features inside the graph). Walkthrough: [`docs/guide/06-build-your-own-model.md`](../docs/guide/06-build-your-own-model.md) |
 | `sample-data/daf/` | A 15-hour sample lake (one simulated run with leaks, bursts and confounding faults) to try the kit without running the twin |
 | `../scripts/daf_campaign.py` | Generates labelled data: random leaks, bursts and confounding faults injected into a simulated twin while the recorder runs |
 

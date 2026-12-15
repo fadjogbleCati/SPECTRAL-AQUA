@@ -16,6 +16,12 @@ The SPECTRAL write path is enforced at the PLC: Mode 4 (operator-approved) and M
                                                         sidecar models (ONNX) ◄── model-template/
 ```
 
+## Documentation
+
+Start with the **[user and developer guide](docs/guide/README.md)**: architecture, installation,
+the HMI tab by tab, recording data, the ONNX model template, and a tutorial that builds a model
+from recorded data.
+
 ## Contents
 
 | Folder | What it is |
@@ -26,7 +32,7 @@ The SPECTRAL write path is enforced at the PLC: Mode 4 (operator-approved) and M
 | `frontend/` | React HMI built on the SPECTRAL theme: schematic, treatment, logic FBD with drill-down, valves, DAF signals, network setup |
 | `model-template/` | Template for data scientists. It covers how to train a model on the DAF Parquet data, export it to ONNX against the SPECTRAL sidecar contract, and validate it before it is registered. |
 | `scripts/daf_campaign.py` | Fault-injection campaign that generates labelled training data in the Parquet lake |
-| `docs/` | Plan (`WATER-TWIN-SPECTRAL-PLAN-v1.md`) and architecture deck |
+| `docs/` | The guide (`docs/guide/`), the Parquet lake design, the plan (`WATER-TWIN-SPECTRAL-PLAN-v1.md`) and the architecture deck |
 
 ## Run
 
