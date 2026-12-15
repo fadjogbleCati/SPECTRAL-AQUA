@@ -32,3 +32,6 @@ Global Water Hackathon*.pdf
 # test caches
 .pytest_cache/
 plc-matlab/network.retain.json
+
+# release packages (scripts/build-packages.ps1)
+/dist/

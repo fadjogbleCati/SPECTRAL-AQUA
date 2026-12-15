@@ -20,6 +20,26 @@ SPECTRAL can run.
 | 6 | [Tutorial: build your own model](06-build-your-own-model.md) | data scientists | from recorded data to a validated ONNX file, step by step, with a new example (tank level forecast) |
 | 7 | [Reference](07-reference.md) | developers | REST API, SignalR, PLC commands, configuration, ports, file layout |
 
+## Packages for each team
+
+You do not need the whole repository to work with SPECTRAL-AQUA. Each release has two zips:
+
+| Package | For | Contains | Needs |
+|---|---|---|---|
+| `spectral-aqua-demo-<version>.zip` | demo users, testers | the gateway with the HMI built in, the compiled soft-PLC, start / stop scripts, the campaign script, this guide | Windows 10/11 and the free **MATLAB Runtime R2026b**. No .NET, Node.js, Python or MATLAB licence. |
+| `spectral-model-kit-<version>.zip` | data scientists | `model-template/` (installable SDK, examples, sample data), the campaign script, this guide | Python 3.10+ |
+
+The demo team records data (chapter 4) and sends the `data\daf` folder to the data scientists,
+who train and validate models with the kit (chapters 5–6). How the zips are built: chapter 2.9.
+
+```mermaid
+flowchart LR
+    DEV["Developers<br/>(this repository)"] -- "scripts/build-packages.ps1" --> DEMO["Demo package<br/>testers"]
+    DEV --> KIT["Model kit<br/>data scientists"]
+    DEMO -- "recorded data (zip)" --> KIT
+    KIT -- "model.onnx + validation report" --> SP["SPECTRAL registry"]
+```
+
 ## Reading paths
 
 ```mermaid

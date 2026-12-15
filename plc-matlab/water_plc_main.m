@@ -37,7 +37,7 @@ arguments
     host string = "127.0.0.1"
     port double = 5021
     maxScans double = inf
-    retainFile string = fullfile(fileparts(mfilename("fullpath")), "network.retain.json")
+    retainFile string = fullfile(plcFolder(), "network.retain.json")
 end
 
 scanTime  = 0.1;       % real scan time [s]
@@ -66,7 +66,7 @@ lastHeartbeat = -inf;  % wall clock of the last SPECTRAL heartbeat
 clk = tic;
 pending = {};          % acks to send after this scan
 
-stopFile = fullfile(fileparts(mfilename("fullpath")), "plc.stop");
+stopFile = fullfile(plcFolder(), "plc.stop");
 if isfile(stopFile), delete(stopFile); end
 
 fprintf("[PLC] Water network soft-PLC started. Scan %.0f ms, gateway %s:%d\n", ...
@@ -354,4 +354,10 @@ end
 
 function t = tmr(x)
 t = struct('et', x.ET, 'pt', x.PT, 'q', x.Q);
+end
+
+function d = plcFolder()
+% Folder for plc.stop and network.retain.json: next to this file, or, in the compiled
+% PLC (water_plc_app.exe, MATLAB Compiler), the folder it was started from.
+if isdeployed, d = pwd; else, d = fileparts(mfilename("fullpath")); end
 end
