@@ -184,4 +184,45 @@ PyTorch is optional (`pip install torch`), only if you train with it.
 | `python -m spectral_sdk` not found | Run it from `model-template/`, or add that folder to `PYTHONPATH`. |
 | `train.py` says "no training windows for class(es)" | Your lake has no data with that label. Record a fault campaign first (chapter 4). |
 
+## 2.9 Building the release packages
+
+The two zips for the teams (see the [guide index](README.md#packages-for-each-team)) are built by
+one script. It needs the .NET 10 SDK, Node.js, and MATLAB R2026b **with MATLAB Compiler**:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\build-packages.ps1 -Version 1.0.0
+```
+
+```mermaid
+flowchart LR
+    M["plc-matlab/<br/>water_plc_app.m"] -- "MATLAB Compiler" --> PE["water_plc_app.exe"]
+    F["frontend/"] -- "vite build" --> W["wwwroot/"]
+    G["backend/WaterGateway/"] -- "dotnet publish<br/>self-contained" --> GE["WaterGateway.exe"]
+    PE & W & GE --> DZ[["spectral-aqua-demo-1.0.0.zip"]]
+    T["model-template/, docs/guide/,<br/>scripts/daf_campaign.py"] --> KZ[["spectral-model-kit-1.0.0.zip"]]
+```
+
+What it does:
+1. Compiles the soft-PLC (`plc-matlab/water_plc_app.m`) into `water_plc_app.exe`. This takes a
+   few minutes; `-SkipPlc` reuses the last build.
+2. Builds the HMI and publishes the gateway as one self-contained `WaterGateway.exe` that serves
+   the HMI on port 5081.
+3. Assembles `dist/spectral-aqua-demo-<version>/`. The package adds:
+   - `start-demo.bat`, `stop-demo.bat` and a README for testers (from `packaging/demo/`);
+   - an `appsettings.json` whose data folders point to the package's own `data\` folder.
+4. Assembles `dist/spectral-model-kit-<version>/`, with a README for data scientists (from
+   `packaging/model-kit/`).
+5. Zips both into `dist/` (git-ignored).
+
+Notes:
+- The compiled PLC runs on the free **MATLAB Runtime R2026b**. No MATLAB licence is needed on the
+  tester's PC. If a full MATLAB R2026b is installed instead, `start-demo.bat` uses it.
+- In the compiled PLC, `plc.stop` and `network.retain.json` live in the package's `plc\` folder.
+- `start-demo.bat` takes other ports from `SPECTRAL_HTTP_PORT` and `SPECTRAL_PLC_PORT`, so a test
+  copy can run next to a development copy.
+- The SDK installs with pip (`model-template/pyproject.toml`). Data scientists can also install
+  it straight from GitHub:
+  `pip install "git+https://github.com/fadjogbleCati/SPECTRAL-AQUA.git#subdirectory=model-template"`.
+- To share a version, attach both zips to a GitHub Release.
+
 Next: [3. Using the HMI](03-using-the-hmi.md).
