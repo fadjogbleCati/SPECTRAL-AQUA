@@ -83,11 +83,17 @@ def resample(df: pd.DataFrame, features: list[str], period_s: float, max_gap_s: 
         grid = np.arange(np.ceil(t0 / period_s) * period_s, t1 + 1e-9, period_s)
         cols = list(dict.fromkeys(features + list(extra)))
         # last observation (row) at or before each grid point (rule 1) ...
-        idx = np.searchsorted(g["process_time_s"].to_numpy(), grid, side="right") - 1
+        pt = g["process_time_s"].to_numpy()
+        idx = np.searchsorted(pt, grid, side="right") - 1
         r = g[cols].iloc[idx].reset_index(drop=True)
-        # ... and forward fill of missing values, limited to max_gap_s (rule 3)
+        # ... and forward fill of missing values, limited to max_gap_s (rule 3). This covers
+        # missing values and missing rows alike: a row older than max_gap_s at a grid point
+        # (recorder paused, PLC offline inside a run) is not reused.
+        stale = (grid - pt[idx]) > max_gap_s
+        r.loc[stale, features] = np.nan
         limit = int(np.floor(max_gap_s / period_s))
         r[features] = r[features].ffill(limit=limit) if limit > 0 else r[features]
+        r.loc[stale, features] = np.nan
         r.insert(0, "process_time_s", grid)
         r.insert(0, "run_id", rid)
         parts.append(r)

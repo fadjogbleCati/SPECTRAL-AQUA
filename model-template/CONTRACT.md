@@ -47,6 +47,8 @@ sidecar implements the same rules:
    `data.sample_period_s`. Each grid point takes the newest value at or before it.
 2. **Bad values:** a value whose tag is listed in `bad_tags` (quality not good) counts as missing.
 3. **Gaps:** a missing value is forward-filled from the last good value, for at most `data.max_gap_s`.
+   The same limit applies to missing rows (recorder paused, PLC offline inside a run): a sample
+   older than `data.max_gap_s` at a grid point is not reused.
    If it is still missing, the window is **not scored**: the sidecar reports
    `insufficient-data` and never sends NaN to the model.
 4. **Runs:** a window never spans two runs (`run_id`); a run is one continuous PLC session.
