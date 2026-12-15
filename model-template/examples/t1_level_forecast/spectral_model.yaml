@@ -1,0 +1,38 @@
+# Tutorial model (docs/guide/06-build-your-own-model.md): forecast of the elevated tank level.
+# A regression model that needs no simulator labels, so the same recipe works on measured data.
+contract: spectral-sidecar-onnx/1
+
+model:
+  id: aqua.t1-level-forecast
+  version: 0.1.0
+  name: Tank T1 level, 30 min ahead
+  task: regression
+  model_class: DataDriven
+  input_basis: Simulated
+  may_default: false
+  owner: SPECTRAL-AQUA data science
+  citation: ""
+  intended_use: >-
+    Forecasts the level of elevated tank T1 30 minutes ahead from the last 15 minutes of tank
+    level, pump-station flow and DMA demand, so the operator (and SPECTRAL) can see a low or
+    high tank coming before the PLC's level bands act.
+  limitations: >-
+    Trained on the simulator only (default 3-DMA network, AUTO pump station). Not valid with the
+    pump station in MANUAL or OFF, during a burst, or on a network with other DMAs without retraining.
+
+data:
+  daf_schema: daf-water/1
+  sample_period_s: 60
+  window: 15
+  max_gap_s: 300
+
+features:
+  - {tag: T1.LT01.Level, unit: "%"}
+  - {tag: PS1.FT01.Flow, unit: m3/h}
+  - {tag: DMA1.FT01.Flow, unit: m3/h}
+  - {tag: DMA2.FT01.Flow, unit: m3/h}
+  - {tag: DMA3.FT01.Flow, unit: m3/h}
+
+outputs:
+  targets:
+    - {tag: T1.LT01.Level, unit: "%", horizon_s: 1800}

@@ -1,0 +1,122 @@
+{
+  "model": "examples/t1_level_forecast/t1_level_forecast.onnx",
+  "contract": "spectral-sidecar-onnx/1",
+  "result": "PASS",
+  "checks": [
+    {
+      "status": "PASS",
+      "check": "file size",
+      "detail": "3 KiB (max 50 MiB)"
+    },
+    {
+      "status": "PASS",
+      "check": "onnx checker",
+      "detail": ""
+    },
+    {
+      "status": "PASS",
+      "check": "no external data",
+      "detail": ""
+    },
+    {
+      "status": "PASS",
+      "check": "opsets",
+      "detail": "{'ai.onnx': 17}"
+    },
+    {
+      "status": "PASS",
+      "check": "metadata keys",
+      "detail": "11 present"
+    },
+    {
+      "status": "PASS",
+      "check": "spectral.contract",
+      "detail": "spectral-sidecar-onnx/1"
+    },
+    {
+      "status": "PASS",
+      "check": "spectral.advisory",
+      "detail": "true"
+    },
+    {
+      "status": "PASS",
+      "check": "spectral.model_class",
+      "detail": "DataDriven"
+    },
+    {
+      "status": "PASS",
+      "check": "spectral.input_basis",
+      "detail": "Simulated"
+    },
+    {
+      "status": "PASS",
+      "check": "spectral.spec",
+      "detail": "aqua.t1-level-forecast 0.1.0"
+    },
+    {
+      "status": "PASS",
+      "check": "metadata matches spec",
+      "detail": ""
+    },
+    {
+      "status": "PASS",
+      "check": "input x float32 [N, W, F]",
+      "detail": "[('x', 'tensor(float)', ['N', 15, 5])] expected W=15 F=5"
+    },
+    {
+      "status": "PASS",
+      "check": "required outputs",
+      "detail": "have ['y', 'y_var'], need ['y']"
+    },
+    {
+      "status": "PASS",
+      "check": "features exist in DAF (units)",
+      "detail": "5 features"
+    },
+    {
+      "status": "PASS",
+      "check": "outputs finite (random)",
+      "detail": ""
+    },
+    {
+      "status": "PASS",
+      "check": "y [N, T] float32 (random)",
+      "detail": "(64, 1)"
+    },
+    {
+      "status": "PASS",
+      "check": "y_var [N, T] >= 0 (random)",
+      "detail": ""
+    },
+    {
+      "status": "PASS",
+      "check": "deterministic",
+      "detail": ""
+    },
+    {
+      "status": "PASS",
+      "check": "latency p99 (batch 1)",
+      "detail": "0.01 ms (max 20.0 ms)"
+    },
+    {
+      "status": "PASS",
+      "check": "real windows from the lake",
+      "detail": "901 windows, 0 not scorable (gaps)"
+    },
+    {
+      "status": "PASS",
+      "check": "outputs finite (lake)",
+      "detail": ""
+    },
+    {
+      "status": "PASS",
+      "check": "y [N, T] float32 (lake)",
+      "detail": "(901, 1)"
+    },
+    {
+      "status": "PASS",
+      "check": "y_var [N, T] >= 0 (lake)",
+      "detail": ""
+    }
+  ]
+}
